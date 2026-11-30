@@ -10,7 +10,7 @@ import { fileURLToPath } from "node:url";
 import { chromium } from "playwright-core";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
-const output = path.join(root, "docs", "ui-review", "final-polish");
+const output = path.resolve(process.env.MML_UI_OUTPUT_DIR ?? path.join(root, "outputs", "final-polish-capture", String(Date.now())));
 const baseUrl = process.env.MML_FRONTEND_URL || "http://127.0.0.1:5174/";
 if (!/^http:\/\/127\.0\.0\.1:5174\/?$/.test(baseUrl)) throw new Error("Only the local 5174 demo is allowed");
 const edge = [
@@ -62,7 +62,7 @@ try {
   await page.locator(".help-panel").getByRole("button", { name: "使い方を閉じる", exact: true }).click();
 
   await nav("保存した資料");
-  await page.getByRole("heading", { name: "保存した資料", exact: true }).waitFor();
+  await page.getByRole("heading", { name: "資料", exact: true }).waitFor();
   await scrollTop();
   await capture("03_documents_live.png");
   await page.locator(".document-row").filter({ hasText: image.name }).click();
@@ -70,17 +70,18 @@ try {
   await scrollTop();
   await capture("04_image_detail_live.png");
 
-  await page.getByRole("button", { name: "確認・編集する" }).click();
+  await page.getByRole("button", { name: "資料の操作", exact: true }).click();
+  await page.getByRole("button", { name: "編集", exact: true }).click();
   await page.locator(".review-grid").waitFor();
   await page.locator(".review-grid .image-preview").evaluate((img) => img.decode());
-  await page.locator(".step-heading").evaluate((element) => element.scrollIntoView({ block: "start", behavior: "instant" }));
+  await page.locator(".review-grid").evaluate((element) => element.scrollIntoView({ block: "start", behavior: "instant" }));
   await capture("05_original_review_live.png");
 
   await nav("質問する");
   await page.getByRole("textbox", { name: "質問" }).waitFor();
   await scrollTop();
   await capture("06_question_live.png");
-  await page.getByRole("textbox", { name: "質問" }).fill("ルミナ水槽の水温は何℃ですか？");
+  await page.getByRole("textbox", { name: "質問" }).fill("識別番号LM-482のルミナ水槽の水温は何℃ですか？");
   const responsePromise = page.waitForResponse(
     (response) => response.request().method() === "POST" && new URL(response.url()).pathname === "/api/ask",
     { timeout: 120000 },
@@ -94,13 +95,14 @@ try {
   assert.equal(answer.status, "answered");
   assert.match(answer.answer, /17\s*℃/);
   assert.ok(answer.sources.some((source) => source.document_id === image.id));
+  await page.locator(".source-chip").filter({ hasText: image.name }).click();
   await page.locator(".source-card").filter({ hasText: image.name }).waitFor();
   await page.locator(".answer-section").evaluate((element) => element.scrollIntoView({ block: "start", behavior: "instant" }));
   await capture("07_answer_sources_live.png");
   await noOverflow("answer 1280");
 
-  await page.getByRole("button", { name: "元資料と比較する" }).first().click();
-  await page.getByRole("heading", { name: "根拠を元資料で確認" }).waitFor();
+  await page.getByRole("button", { name: "元資料を開く" }).first().click();
+  await page.getByRole("heading", { name: "根拠", exact: true }).waitFor();
   await page.locator(".source-comparison-grid .image-preview").evaluate((img) => img.decode());
   await scrollTop();
   await capture("08_source_comparison_live.png");
@@ -110,7 +112,7 @@ try {
   await scrollTop();
   await capture("09_source_comparison_1024_live.png");
   await noOverflow("comparison 1024");
-  await page.getByRole("button", { name: "← 質問結果へ戻る" }).click();
+  await page.getByRole("button", { name: "質問結果へ戻る" }).click();
   await page.locator(".answer-card").waitFor();
   await page.locator(".answer-section").evaluate((element) => element.scrollIntoView({ block: "start", behavior: "instant" }));
   await capture("10_answer_1024_live.png");

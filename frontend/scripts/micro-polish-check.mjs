@@ -128,6 +128,15 @@ await page.route("**/api/**", async (route) => {
 const question = page.getByRole("textbox", { name: "質問" });
 const ask = () => page.getByRole("button", { name: "資料から調べる" }).click();
 const waitAnswer = () => page.locator(".answer-section").waitFor({ state: "visible" });
+const openSource = async () => {
+  assert.equal(await page.locator(".source-card").count(), 0, "Sources should start collapsed");
+  await page.getByRole("button", { name: doc.name }).click();
+};
+const selectMode = async (mode) => {
+  const settings = page.getByRole("button", { name: "検索方法", exact: true });
+  if (await settings.getAttribute("aria-expanded") !== "true") await settings.click();
+  await page.getByRole("combobox", { name: "検索方法" }).selectOption(mode);
+};
 const noAnswer = async () => {
   assert.equal(await page.locator(".answer-section").count(), 0, "Old answer must be removed");
 };
@@ -139,6 +148,7 @@ try {
   await ask();
   await waitAnswer();
   await page.getByText("短い根拠の回答案です。", { exact: true }).waitFor();
+  await openSource();
   assert.equal(await page.locator(".source-card blockquote").textContent(), shortSnippet);
   assert.equal(await page.getByRole("button", { name: "全文を見る" }).count(), 0,
     "Short source should remain fully visible without a disclosure button");
@@ -148,6 +158,7 @@ try {
   await ask();
   await waitAnswer();
   await page.getByText("長い根拠の回答案です。", { exact: true }).waitFor();
+  await openSource();
   const quote = page.locator(".source-card blockquote");
   assert.equal(await quote.textContent(), longSnippet, "The full source text must remain in the DOM");
   const collapsedHeight = (await quote.boundingBox())?.height;
@@ -166,12 +177,15 @@ try {
   await page.getByRole("button", { name: "全文を見る" }).waitFor();
   assert.equal(await quote.textContent(), longSnippet, "Collapse must not alter source data");
 
-  await page.getByRole("button", { name: "元資料と比較する" }).click();
-  await page.getByRole("heading", { name: "根拠を元資料で確認" }).waitFor();
+  await page.getByRole("button", { name: "元資料を開く" }).click();
+  await page.getByRole("heading", { name: "根拠", exact: true }).waitFor();
   await page.getByRole("img", { name: `${doc.name} の元画像` }).waitFor();
-  await page.getByRole("button", { name: "← 質問結果へ戻る" }).click();
+  await page.getByRole("button", { name: "質問結果へ戻る" }).click();
   await page.getByText("長い根拠の回答案です。", { exact: true }).waitFor();
-  assert.equal(await question.inputValue(), "長い根拠を調べる", "Comparison return should preserve the question");
+  assert.match(await page.locator(".asked-question").innerText(), /長い根拠を調べる/, "Comparison return should preserve the question");
+  assert.equal(await page.getByRole("button", { name: doc.name }).getAttribute("aria-expanded"), "true");
+  await page.getByRole("button", { name: "前の質問を編集", exact: true }).click();
+  assert.equal(await question.inputValue(), "長い根拠を調べる", "Editing should restore the original question");
 
   await question.fill("資料にない質問");
   await noAnswer();
@@ -192,8 +206,9 @@ try {
   clearTimeout(slowTimer);
   await page.waitForFunction(() => document.querySelector("textarea#question")?.disabled === true);
   assert.equal(await question.isDisabled(), true, "Question editing must be blocked during request");
-  assert.equal(await page.getByRole("button", { name: "調査中…" }).isDisabled(), true,
+  assert.equal(await page.getByRole("button", { name: "資料から調べる" }).isDisabled(), true,
     "Submitting another question must be blocked during request");
+  await page.getByRole("status").getByText("資料を確認して回答を作成しています…").waitFor();
   assert.equal(requests.filter((entry) => entry === "POST /api/ask").length, 4,
     "A delayed request must not start an accidental duplicate ask");
   releaseSlowAnswer();
@@ -205,33 +220,32 @@ try {
   await ask();
   await waitAnswer();
   assert.ok(askBodies.every((body) => body.retrieval_mode === "bm25"), "Unchanged UI should use BM25 retrieval");
-  await page.getByText("検索方法", { exact: true }).click();
-  await page.locator("#retrieval-mode").selectOption("hybrid");
+  await selectMode("hybrid");
   await noAnswer();
   assert.equal(await question.inputValue(), "短い根拠を調べる", "Mode change must preserve question text");
   await ask();
   await page.getByRole("alert").getByText("ローカルQdrantに接続できません。起動状態を確認してください。").waitFor();
   assert.equal(askBodies.at(-1).retrieval_mode, "hybrid", "Selected retrieval mode must be posted to the API");
-  await page.locator("#retrieval-mode").selectOption("bm25");
+  await selectMode("bm25");
   assert.equal(await page.getByRole("alert").count(), 0, "Changing modes should clear an old request error");
   await ask();
   await waitAnswer();
   assert.equal(askBodies.at(-1).retrieval_mode, "bm25");
-  await page.locator("#retrieval-mode").selectOption("dense");
+  await selectMode("dense");
   await noAnswer();
   await ask();
   await page.getByRole("alert").getByText("ローカルQdrantに接続できません。起動状態を確認してください。").waitFor();
   assert.equal(askBodies.at(-1).retrieval_mode, "dense");
 
-  await page.locator("#retrieval-mode").selectOption("bm25");
+  await selectMode("bm25");
   await ask();
   await waitAnswer();
   await page.getByRole("button", { name: "資料を取り込む" }).click();
   const fileInput = page.locator('.dropzone input[type="file"]');
   if (!await fileInput.count()) await page.getByRole("button", { name: "別の資料を追加" }).click();
   await fileInput.setInputFiles({ name: doc.name, mimeType: "image/png", buffer: png });
-  await page.getByRole("button", { name: "資料を追加", exact: true }).click();
-  await page.getByRole("heading", { name: "資料を読み取る" }).waitFor();
+  await page.getByRole("button", { name: "追加", exact: true }).click();
+  await page.getByRole("heading", { name: doc.name, exact: true }).waitFor();
   await page.getByRole("button", { name: "質問する" }).click();
   await question.waitFor();
   await noAnswer();

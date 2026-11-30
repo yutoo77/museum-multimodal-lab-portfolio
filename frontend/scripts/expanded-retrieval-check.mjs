@@ -70,15 +70,22 @@ await page.route("**/api/**", (route) => {
 try {
   await page.goto(baseUrl, { waitUntil: "networkidle" });
   await page.getByRole("button", { name: /質問する/ }).click();
-  assert.equal(await page.locator(".retrieval-options").evaluate((element) => element.open), false);
-  await page.locator(".retrieval-options summary").click();
+  const settings = page.getByRole("button", { name: "検索方法", exact: true });
+  assert.equal(await settings.getAttribute("aria-expanded"), "false");
+  await settings.focus();
+  await page.keyboard.press("Enter");
   const select = page.locator("#retrieval-mode");
   assert.deepEqual(await select.locator("option").evaluateAll((options) => options.map((item) => item.value)), modes.slice(0, 4));
+  await select.focus();
+  await page.keyboard.press("Escape");
+  assert.equal(await settings.getAttribute("aria-expanded"), "false");
+  assert.equal(await settings.evaluate((node) => document.activeElement === node), true);
   await page.getByRole("textbox", { name: "質問" }).fill("架空展示について");
   await page.getByRole("button", { name: "資料から調べる" }).click();
   await page.getByText("bm25の回答案").waitFor();
   assert.equal(askBodies.at(-1).retrieval_mode, "bm25");
-  assert.equal(await page.locator(".retrieval-trace").count(), 0, "Responses without trace need no trace UI");
+  assert.equal(await page.locator(".retrieval-trace").count(), 0, "Old responses need no trace UI");
+  await settings.click();
   await select.selectOption("legacy");
   await page.getByRole("button", { name: "資料から調べる" }).click();
   await page.getByText("legacyの回答案").waitFor();
@@ -86,15 +93,20 @@ try {
 
   advertisedModes = modes;
   await page.reload({ waitUntil: "networkidle" });
-  await page.locator(".retrieval-options summary").click();
+  await settings.click();
   assert.deepEqual(await select.locator("option").evaluateAll((options) => options.map((item) => item.value)), modes);
   await select.selectOption("visual");
   await page.getByRole("textbox", { name: "質問" }).fill("画像の候補を探す");
   await page.getByRole("button", { name: "資料から調べる" }).click();
   await page.getByText("確認済みテキストに基づく回答案").waitFor();
   assert.equal(askBodies.at(-1).retrieval_mode, "visual");
-  assert.deepEqual(await page.locator(".retrieval-origin").allTextContents(), ["画像で候補", "文字で候補"]);
-  assert.equal(await page.locator(".source-grounding").textContent(), "回答には確認済みの文字情報を使用");
+  assert.equal(await page.locator(".source-card").count(), 0);
+  await page.locator(".source-chip").first().click();
+  assert.equal(await page.locator(".source-grounding").textContent(), "画像で検索・登録済みの本文を使用");
+  await page.locator(".source-chip").last().click();
+  assert.equal(await page.locator(".source-grounding").count(), 0, "Plain text retrieval does not need a redundant origin label");
+  assert.match(await page.locator(".source-card blockquote").textContent(), /2 ページ目/);
+  assert.equal(await page.locator(".source-card").count(), 1);
   const trace = page.locator(".retrieval-trace");
   assert.equal(await trace.evaluate((element) => element.open), false, "Trace starts collapsed");
   await trace.locator("summary").click();
@@ -103,6 +115,7 @@ try {
   assert.match(await trace.textContent(), /42 ms/);
   assert.match(await trace.textContent(), /画像と文字から候補を確認/);
 
+  await settings.click();
   await select.selectOption("agentic");
   await page.getByRole("button", { name: "資料から調べる" }).click();
   await page.getByText("確認済みテキストに基づく回答案").waitFor();

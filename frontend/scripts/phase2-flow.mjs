@@ -13,10 +13,10 @@ const output = process.env.MML_UI_OUTPUT_DIR
   ? path.resolve(process.env.MML_UI_OUTPUT_DIR)
   : path.join(root, "outputs", "phase2-ui", "after");
 const baseUrl = process.env.MML_FRONTEND_URL;
+const expectedAnswerModel = process.env.MML_E2E_EXPECT_ANSWER_MODEL ?? "qwen3:4b-instruct-2507-q4_K_M";
 if (process.env.MML_E2E_ALLOW_WRITE !== "1" || !baseUrl || !/^http:\/\/127\.0\.0\.1:5175\/?$/.test(baseUrl)) {
   throw new Error("UI書き込みテストは独立した 127.0.0.1:5175 でのみ実行できます。MML_E2E_ALLOW_WRITE=1 と MML_FRONTEND_URL を設定してください。");
 }
-const expectedAnswerModel = process.env.MML_E2E_EXPECT_ANSWER_MODEL ?? "qwen3:4b-instruct-2507-q4_K_M";
 
 const edgeCandidates = [
   process.env.EDGE_PATH,
@@ -31,7 +31,7 @@ const imageId = `PX-${runId}`;
 const cases = [
   {
     format: "image",
-    name: `phase2-ui-lumina-${runId}.png`,
+    name: "ミオラ光台・観測記録.png",
     type: "image/png",
     corrected: `架空展示「ミオラ光台」の識別番号は ${imageId} です。水温は 19℃、流量は 37 L/分です。これらは自作の架空データです。`,
     question: `識別番号 ${imageId} の水温は何℃ですか？`,
@@ -39,7 +39,7 @@ const cases = [
   },
   {
     format: "pdf",
-    name: `phase2-ui-sorano-${runId}.pdf`,
+    name: "ソラノ光路・案内.pdf",
     type: "application/pdf",
     corrected: "架空デモ資料：ソラノ光路。この展示は実在の科学館の資料ではありません。体験時間は23分です。展示に使う光の色は青です。ルミナ水槽とは別の展示です。",
     question: "ソラノ光路の体験時間は何分ですか？",
@@ -47,7 +47,7 @@ const cases = [
   },
   {
     format: "audio",
-    name: `phase2-ui-stardust-${runId}.wav`,
+    name: "星くずドーム・音声案内.wav",
     type: "audio/wav",
     corrected: "架空の展示、星くずドームの最終案内は午後3時40分です。",
     question: "星くずドームの最終案内は何時何分ですか？",
@@ -70,7 +70,7 @@ const screenshot = async (name) => {
   await page.evaluate(() => window.scrollTo(0, 0));
   await page.mouse.move((page.viewportSize()?.width ?? 1280) - 20, 20);
   await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
-  await page.screenshot({ path: target, fullPage: true });
+  await page.screenshot({ path: target, fullPage: false });
   result.screenshots.push(target);
 };
 const awaitJob = async (jobId, timeout = 300000) => {
@@ -120,12 +120,12 @@ const upload = async (item) => {
   await page.locator('.dropzone input[type="file"]').setInputFiles({ name: item.name, mimeType: item.type, buffer: await inputFor(item) });
   const [response] = await Promise.all([
     page.waitForResponse((response) => response.request().method() === "POST" && new URL(response.url()).pathname === "/api/documents"),
-    page.getByRole("button", { name: "資料を追加", exact: true }).click(),
+    page.getByRole("button", { name: "追加", exact: true }).click(),
   ]);
   assert.equal(response.status(), 201, `${item.format} upload failed`);
   const document = await response.json();
   assert.equal(document.name, item.name);
-  await page.locator(".workflow-section h2").filter({ hasText: item.name }).waitFor();
+  await page.locator(".workflow-section h1").filter({ hasText: item.name }).waitFor();
   return document.id;
 };
 const extract = async (item) => {
@@ -140,48 +140,54 @@ const extract = async (item) => {
   if (item.format === "image") {
     await screenshot("01-image-reading-1280.png");
     await page.reload({ waitUntil: "domcontentloaded" });
-    await page.locator(".workflow-section h2").filter({ hasText: item.name }).waitFor();
+    await page.locator(".workflow-section h1").filter({ hasText: item.name }).waitFor();
     await page.locator(".job-state").waitFor({ timeout: 10000 });
     result.checks.push("画像の長時間ジョブと再読み込み後の状態復元");
   }
   const job = await awaitJob(jobId);
-  await page.getByRole("heading", { name: "元資料と照らし合わせる" }).waitFor({ timeout: 300000 });
-  assert.notEqual(await page.locator(".workflow-section .status-pill").innerText(), "処理失敗");
+  await page.getByRole("region", { name: "原本と読み取り結果" }).waitFor({ timeout: 300000 });
+  assert.equal(await page.locator(".job-state.failed").count(), 0);
   return job;
 };
 const approve = async (item) => {
-  const editor = page.getByRole("textbox", { name: "確認・修正するテキスト" }).first();
+  const editor = page.getByRole("textbox", { name: "読み取り結果を修正" }).first();
+  const register = page.getByRole("button", { name: "登録", exact: true });
+  assert.equal(await register.isDisabled(), true, "Approval must require explicit review");
   const raw = await editor.inputValue();
   if (item.format === "image") await screenshot("image-review-raw-1280.png");
   await editor.fill(item.corrected);
   const [saved] = await Promise.all([
     page.waitForResponse((response) => response.request().method() === "PATCH" && /\/api\/extracted-units\//.test(new URL(response.url()).pathname)),
-    page.getByRole("button", { name: "修正を保存" }).first().click(),
+    page.getByRole("button", { name: "保存", exact: true }).first().click(),
   ]);
   assert.equal(saved.status(), 200, `${item.format} correction not saved`);
-  await page.getByText("修正を保存しました。知識への登録はまだ行われていません。").waitFor();
+  await page.getByText("修正済み", { exact: true }).waitFor();
   if (item.format === "image") await screenshot("image-review-corrected-1280.png");
-  await page.getByLabel("元資料と抽出内容を確認しました").check();
+  assert.equal(await register.isDisabled(), true, "Saving alone must not enable approval");
+  await page.getByLabel("原本と照合しました").check();
+  if (item.format === "image") await screenshot("02-image-review-1280.png");
   const [response] = await Promise.all([
     page.waitForResponse((response) => response.request().method() === "POST" && /\/approve$/.test(new URL(response.url()).pathname)),
-    page.getByRole("button", { name: "知識に登録", exact: true }).click(),
+    register.click(),
   ]);
   assert.equal(response.status(), 202, `${item.format} approval did not queue`);
   const { job_id: jobId } = await response.json();
   const job = await awaitJob(jobId, 120000);
-  await page.locator(".workflow-section .status-pill").filter({ hasText: "検索に登録済み" }).waitFor({ timeout: 120000 });
+  await page.locator(".registered-next").getByText("登録済み", { exact: true }).waitFor({ timeout: 120000 });
   return { rawText: raw, job };
 };
-const ask = async (item, documentId) => {
+const ask = async (item, documentId, mode = "bm25") => {
   await nav("質問する").click();
   await page.getByRole("textbox", { name: "質問" }).fill(item.question);
-  if (item.format === "image") {
-    const methods = page.locator(".retrieval-options");
-    assert.equal(await methods.evaluate((details) => details.open), false);
-    await methods.locator("summary").click();
-    assert.equal(await page.getByLabel("資料の探し方").inputValue(), "bm25");
-    await screenshot("retrieval-settings-1280.png");
-    await methods.locator("summary").click();
+  if (item.format === "image" || mode !== "bm25") {
+    const settings = page.getByRole("button", { name: "検索方法", exact: true });
+    assert.equal(await settings.getAttribute("aria-expanded"), "false");
+    await settings.click();
+    const select = page.getByRole("combobox", { name: "検索方法" });
+    if (mode !== "bm25") await select.selectOption(mode);
+    assert.equal(await select.inputValue(), mode);
+    if (item.format === "image") await screenshot("retrieval-settings-1280.png");
+    await settings.click();
   }
   const started = Date.now();
   const [response] = await Promise.all([
@@ -189,15 +195,18 @@ const ask = async (item, documentId) => {
     page.getByRole("button", { name: "資料から調べる" }).click(),
   ]);
   assert.equal(response.status(), 200, `${item.format} ask returned HTTP ${response.status()}`);
-  assert.equal(response.request().postDataJSON().retrieval_mode, "bm25");
+  assert.equal(response.request().postDataJSON().retrieval_mode, mode);
   const data = await response.json();
   assert.equal(data.status, "answered", `${item.format} question was held: ${data.answer}`);
   assert.match(data.answer, item.expected, `${item.format} answer did not contain expected fictional value`);
-  assert.ok(data.sources.some((source) => source.document_id === documentId), `${item.format} source did not include the newly registered document`);
+  const source = data.sources.find((source) => source.document_id === documentId);
+  assert.ok(source, `${item.format} source did not include the newly registered document`);
   await page.locator(".answer-card").waitFor();
+  await page.locator(".source-chip").filter({ hasText: item.name }).click();
   const card = page.locator(".source-card").filter({ hasText: item.name });
   await card.waitFor();
-  const href = await card.getByRole("link", { name: /元資料を開く/ }).getAttribute("href");
+  assert.equal(await card.getByRole("button", { name: "元資料を開く", exact: true }).count(), 1);
+  const href = source.original_url;
   assert.ok(href?.includes(`/api/documents/${documentId}/original`), `${item.format} source should lead to its real original`);
   const original = await page.request.get(new URL(href.split("#")[0], baseUrl).toString());
   assert.equal(original.status(), 200, `${item.format} original endpoint failed`);
@@ -205,7 +214,7 @@ const ask = async (item, documentId) => {
   if (item.format === "image") assert.equal(body.subarray(0, 8).toString("hex"), "89504e470d0a1a0a");
   if (item.format === "pdf") assert.equal(body.subarray(0, 5).toString(), "%PDF-");
   if (item.format === "audio") assert.equal(body.subarray(0, 4).toString(), "RIFF");
-  return { answer: data.answer, sourceCount: data.sources.length, seconds: Number(((Date.now() - started) / 1000).toFixed(2)), href };
+  return { answer: data.answer, sourceCount: data.sources.length, seconds: Number(((Date.now() - started) / 1000).toFixed(2)), href, source };
 };
 
 try {
@@ -217,10 +226,13 @@ try {
   assert.equal(health.documents_count, 0, "Start with an empty isolated DB");
   assert.equal(health.ollama.available, true);
   assert.equal(health.models.answer, expectedAnswerModel);
+  const list = await page.request.get(new URL("/api/documents", baseUrl).toString());
+  assert.equal(list.status(), 200);
+  assert.deepEqual((await list.json()).documents, [], "Do not write to any existing document library");
   result.answerModel = health.models.answer;
   result.retrievalMode = "bm25";
   result.availableModes = health.retrieval_modes;
-  await page.getByRole("heading", { name: "資料を取り込む" }).waitFor();
+  await page.locator(".dropzone").waitFor();
   await screenshot("00-import-empty-1280.png");
 
   for (const item of cases) {
@@ -228,6 +240,7 @@ try {
     const extractionJob = await extract(item);
     const { rawText, job: approvalJob } = await approve(item);
     if (item.format === "audio") {
+      await page.getByRole("button", { name: "本文を表示", exact: true }).click();
       const player = page.locator(".workflow-section audio");
       await player.waitFor();
       await player.evaluate(async (element) => { element.muted = true; await element.play(); });
@@ -242,23 +255,48 @@ try {
     const answered = await ask(item, documentId);
     result.cases.push({ format: item.format, name: item.name, documentId, rawText, correctedText: item.corrected, extractSeconds: extractionJob.duration_sec ?? null, approveSeconds: approvalJob.duration_sec ?? null, ...answered });
     await screenshot(`${item.format}-answer-1280.png`);
-    await page.locator(".source-card").filter({ hasText: item.name }).getByRole("button", { name: "元資料と比較する" }).click();
+    await page.locator(".source-card").filter({ hasText: item.name }).getByRole("button", { name: "元資料を開く" }).click();
     await page.locator(".source-comparison-grid .original-panel").waitFor();
     await page.locator(".source-comparison-grid .comparison-text blockquote").waitFor();
-    assert.ok((await page.locator(".source-comparison-grid .comparison-text blockquote").innerText()).trim(), "Selected evidence text must be visible");
+    assert.equal(await page.locator(".source-comparison-grid .comparison-text blockquote").textContent(), answered.source.snippet);
     if (item.format === "pdf") {
       const pdfPreview = page.locator(".source-comparison-grid .pdf-page-preview");
       await pdfPreview.evaluate((image) => image.decode());
       assert.ok(await pdfPreview.evaluate((image) => image.naturalWidth > 0), "PDF preview failed");
+      assert.equal(await pdfPreview.getAttribute("src"), `/api/documents/${documentId}/pages/${answered.source.page_number}/preview`);
+    }
+    if (item.format === "image") {
+      const img = page.locator(".source-comparison-grid img");
+      await img.evaluate((image) => image.decode());
+      assert.equal(await img.getAttribute("src"), `/api/documents/${documentId}/original`);
     }
     if (item.format === "audio") {
-      await page.getByRole("button", { name: /秒から再生/ }).waitFor();
+      await page.getByRole("button", { name: `${answered.source.start_sec.toFixed(1)}秒から再生` }).waitFor();
+      assert.equal(await page.locator(".source-comparison-grid audio").getAttribute("src"), `/api/documents/${documentId}/original`);
     }
     await screenshot(`${item.format}-original-1280.png`);
-    await page.getByRole("button", { name: "← 質問結果へ戻る" }).click();
+    await page.getByRole("button", { name: "質問結果へ戻る" }).click();
     await page.locator(".answer-card").waitFor();
+    assert.equal(await page.locator(".source-chip").filter({ hasText: item.name }).getAttribute("aria-expanded"), "true");
   }
 
+  const pdfCase = cases.find((item) => item.format === "pdf");
+  const pdfRecord = result.cases.find((item) => item.format === "pdf");
+  const hybrid = await ask(pdfCase, pdfRecord.documentId, "hybrid");
+  result.hybridCheck = { answer: hybrid.answer, sourceCount: hybrid.sourceCount, mode: "hybrid" };
+  result.checks.push("検索方法からHybridを選び、実モデルで現行PDFの答えと出典を確認");
+
+  const outside = await page.request.post(new URL("/api/ask", baseUrl).toString(), {
+    data: { question: "資料にない PX-0000000 の観測時刻は？" },
+  });
+  assert.equal(outside.status(), 200);
+  assert.equal((await outside.json()).status, "held");
+  result.checks.push("検索方式を省略したAPIリクエストで資料外の質問を保留");
+
+  await nav("保存した資料").click();
+  await page.locator(".document-row").first().waitFor();
+  assert.equal(await page.locator(".document-row").count(), cases.length);
+  await screenshot("documents-1280.png");
   await page.setViewportSize({ width: 1024, height: 768 });
   for (const tab of ["import", "documents", "ask"]) {
     await nav(tab === "import" ? "資料を取り込む" : tab === "documents" ? "保存した資料" : "質問する").click();
@@ -267,12 +305,6 @@ try {
     await screenshot(`${tab}-1024.png`);
   }
   result.checks.push("1280×800 と 1024×768 の主要画面・横スクロールなし");
-  const outside = await page.request.post(new URL("/api/ask", baseUrl).toString(), {
-    data: { question: "資料にない PX-0000000 の観測時刻は？" },
-  });
-  assert.equal(outside.status(), 200);
-  assert.equal((await outside.json()).status, "held");
-  result.checks.push("検索方式を省略したAPIリクエストで資料外の質問を保留");
   assert.deepEqual(pageErrors, [], `Browser runtime errors: ${pageErrors.join(" / ")}`);
   await writeFile(path.join(output, "result.json"), JSON.stringify(result, null, 2), "utf8");
   console.log(JSON.stringify(result, null, 2));
