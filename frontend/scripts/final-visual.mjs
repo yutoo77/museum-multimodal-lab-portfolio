@@ -11,7 +11,7 @@ import { chromium } from "playwright-core";
 // Real browser + local models. Verify that 5175 proxies the isolated 8766 API before any write.
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 const baseUrl = process.env.MML_FRONTEND_URL;
-const output = path.join(root, "docs", "ui-review", "final");
+const output = path.resolve(process.env.MML_UI_OUTPUT_DIR ?? path.join(root, "outputs", "final-visual", String(Date.now())));
 const manifestOutput = path.join(root, "outputs", "ui-final-candidates");
 const progressOnly = process.argv.includes("--progress-only");
 const answerImageOnly = process.argv.includes("--answer-image-only");
@@ -52,7 +52,7 @@ const nav = (label) => page.getByRole("navigation", { name: "画面" }).getByRol
 const findDocument = async (name) => {
   await nav("保存した資料");
   await page.getByRole("button", { name: new RegExp(name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")) }).click();
-  await page.locator(".detail-summary h2").filter({ hasText: name }).waitFor();
+  await page.getByRole("heading", { name, exact: true }).waitFor();
 };
 const waitForJob = async (id) => {
   const deadline = Date.now() + 300000;
@@ -76,6 +76,7 @@ const askAndCompare = async ({ name, question, expected, format, screenshotPrefi
   const answer = await response.json();
   assert.equal(answer.status, "answered", `${format}: ${answer.answer}`);
   assert.match(answer.answer, expected);
+  await page.locator(".source-chip").filter({ hasText: name }).first().click();
   const card = page.locator(".source-card").filter({ hasText: name });
   await card.waitFor();
   const document = (await page.request.get(new URL("/api/documents", baseUrl).toString())).json();
@@ -86,17 +87,17 @@ const askAndCompare = async ({ name, question, expected, format, screenshotPrefi
     const focused = path.join(output, "12b_answer_focused.png");
     await page.screenshot({ path: focused });
     evidence.screenshots.push("12b_answer_focused.png");
-    const sourceAction = await card.getByRole("button", { name: "元資料と比較する" }).boundingBox();
+    const sourceAction = await card.getByRole("button", { name: "元資料を開く" }).boundingBox();
     evidence.checks.push(`Image answer autofocus: source action viewport y=${sourceAction ? Math.round(sourceAction.y) : "missing"}`);
   }
   await capture(`${screenshotPrefix}_answer_${format}.png`);
-  await card.getByRole("button", { name: "元資料と比較する" }).click();
+  await card.getByRole("button", { name: "元資料を開く" }).click();
   await page.locator(".source-comparison-grid").waitFor();
-  await page.locator(".comparison-toolbar strong").filter({ hasText: name }).waitFor();
+  await page.locator(".detail-toolbar h1").filter({ hasText: name }).waitFor();
   if (format === "pdf") await page.locator(".pdf-page-preview").evaluate((image) => image.decode());
   await capture(`${screenshotPrefix}_source_comparison_${format}.png`);
   assert.ok((await page.locator(".comparison-text blockquote").innerText()).trim());
-  await page.getByRole("button", { name: "← 質問結果へ戻る" }).click();
+  await page.getByRole("button", { name: "質問結果へ戻る" }).click();
   await page.locator(".answer-card").waitFor();
   evidence.checks.push(`${format}: real local answer, matching document_id, original/evidence comparison, return to answer`);
   return answer;
@@ -113,8 +114,13 @@ try {
     (await isolatedResponse.json()).documents.map((doc) => doc.id).sort(),
     "Frontend 5175 must proxy the same isolated document set as backend 8766",
   );
-  assert.ok(initialDocuments.some((doc) => doc.name.includes("phase2-ui-lumina-3665033.png")), "Expected the isolated fictional fixture, not the normal demo database");
-  for (const token of ["lumina", "sorano", "stardust"]) assert.ok(initialDocuments.some((doc) => doc.name.includes(token) && doc.status === "indexed" && doc.original_available));
+  const fixtures = ["ミオラ光台・観測記録.png", "ソラノ光路・案内.pdf", "星くずドーム・音声案内.wav"];
+  assert.equal(initialDocuments.length, fixtures.length, "Run flow:ui against the isolated backend first");
+  const [image, pdf, audio] = fixtures.map((name) => initialDocuments.find((doc) =>
+    doc.name === name && doc.status === "indexed" && doc.original_available));
+  assert.ok(image && pdf && audio, "Use the fictional documents created by flow:ui");
+  const imageId = image.units.map((unit) => unit.corrected_text ?? "").join("\n").match(/\bPX-\d{7}\b/)?.[0];
+  assert.ok(imageId, "Expected a fictional exhibit identifier from flow:ui");
   if (answerImageOnly || helpOnly || selectionOnly) {
     await page.goto(baseUrl, { waitUntil: "networkidle" });
     if (selectionOnly) {
@@ -132,9 +138,7 @@ try {
       await capture("22_help.png");
       evidence.checks.push("Help opened from the real app without obscuring the primary navigation");
     } else {
-      const image = initialDocuments.find((doc) => doc.name.includes("lumina") && doc.name.includes("3665033"));
-      assert.ok(image);
-      await askAndCompare({ name: image.name, question: "識別番号 PX-3665033 の水温は何℃ですか？", expected: /19\s*℃/, format: "image", screenshotPrefix: "12" });
+      await askAndCompare({ name: image.name, question: `識別番号 ${imageId} の水温は何℃ですか？`, expected: /19\s*℃/, format: "image", screenshotPrefix: "12" });
     }
   } else {
   await page.goto(baseUrl, { waitUntil: "networkidle" });
@@ -162,9 +166,9 @@ try {
   await page.locator('.dropzone input[type="file"]').setInputFiles({ name, mimeType: "image/png", buffer: Buffer.from(imageData, "base64") });
   await capture("02_import_selected.png");
   const uploadResponse = page.waitForResponse((response) => response.request().method() === "POST" && new URL(response.url()).pathname === "/api/documents");
-  await page.getByRole("button", { name: "資料を追加", exact: true }).click();
+  await page.getByRole("button", { name: "追加", exact: true }).click();
   assert.equal((await uploadResponse).status(), 201);
-  await page.locator(".workflow-section h2").filter({ hasText: name }).waitFor();
+  await page.locator(".workflow-section h1").filter({ hasText: name }).waitFor();
   const extractResponse = page.waitForResponse((response) => response.request().method() === "POST" && /\/extract$/.test(new URL(response.url()).pathname));
   await page.getByRole("button", { name: "読み取りを開始" }).click();
   const queued = await extractResponse;
@@ -174,37 +178,36 @@ try {
   await capture("03_extraction_progress.png");
   await nav("質問する");
   await page.locator(".topbar-job").click();
-  await page.locator(".workflow-section h2").filter({ hasText: name }).waitFor();
+  await page.locator(".workflow-section h1").filter({ hasText: name }).waitFor();
   const jobBox = await page.locator(".job-state").boundingBox();
   assert.ok(jobBox && jobBox.y >= 65 && jobBox.y < 750, `Job link target outside viewport: ${JSON.stringify(jobBox)}`);
   await capture("04_extraction_progress_after_click.png");
   evidence.checks.push(`Processing link opened the correct ${name}; job state was at y=${Math.round(jobBox.y)} in the 1280x800 viewport`);
   await waitForJob(jobId);
   if (!progressOnly) {
-  await page.getByRole("heading", { name: "元資料と照らし合わせる" }).waitFor({ timeout: 300000 });
+  await page.getByRole("region", { name: "原本と読み取り結果" }).waitFor({ timeout: 300000 });
   await capture("05_review_image.png");
-  const editor = page.getByRole("textbox", { name: "確認・修正するテキスト" }).first();
+  const editor = page.getByRole("textbox", { name: "読み取り結果を修正" }).first();
   await editor.fill(corrected);
   const patchResponse = page.waitForResponse((response) => response.request().method() === "PATCH" && /\/api\/extracted-units\//.test(new URL(response.url()).pathname));
-  await page.getByRole("button", { name: "修正を保存" }).first().click();
+  await page.getByRole("button", { name: "保存", exact: true }).first().click();
   assert.equal((await patchResponse).status(), 200);
-  await page.getByText("修正を保存しました。知識への登録はまだ行われていません。").waitFor();
+  await page.getByText("修正済み", { exact: true }).waitFor();
   await capture("05b_review_corrected_not_registered.png");
-  await page.getByLabel("元資料と抽出内容を確認しました").check();
+  await page.getByLabel("原本と照合しました").check();
   const approveResponse = page.waitForResponse((response) => response.request().method() === "POST" && /\/approve$/.test(new URL(response.url()).pathname));
-  await page.getByRole("button", { name: "知識に登録", exact: true }).click();
+  await page.getByRole("button", { name: "登録", exact: true }).click();
   const approval = await approveResponse;
   assert.equal(approval.status(), 202);
   await waitForJob((await approval.json()).job_id);
-  await page.getByText("知識に登録済み", { exact: true }).first().waitFor({ timeout: 120000 });
+  await page.locator(".registered-next").getByText("登録済み", { exact: true }).waitFor({ timeout: 120000 });
   await capture("08_approved.png");
   evidence.checks.push("Image VLM extraction, human correction, review checkbox, local index approval all completed on isolated data");
 
-  for (const [token, file] of [["sorano", "06_review_pdf.png"], ["stardust", "07_review_audio.png"]]) {
-    const target = initialDocuments.find((doc) => doc.name.includes(token));
-    assert.ok(target);
+  for (const [target, file] of [[pdf, "06_review_pdf.png"], [audio, "07_review_audio.png"]]) {
     await findDocument(target.name);
-    await page.getByRole("button", { name: "確認・編集する" }).click();
+    await page.getByRole("button", { name: "資料の操作", exact: true }).click();
+    await page.getByRole("button", { name: "編集", exact: true }).click();
     await page.locator(".review-grid").waitFor();
     await capture(file);
   }
@@ -216,11 +219,7 @@ try {
   await page.getByRole("textbox", { name: "質問" }).waitFor();
   await capture("10_question_empty.png");
 
-  const pdf = initialDocuments.find((doc) => doc.name.includes("sorano"));
-  const audio = initialDocuments.find((doc) => doc.name.includes("stardust"));
-  const image = initialDocuments.find((doc) => doc.name.includes("lumina") && doc.name.includes("3665033"));
-  assert.ok(pdf && audio && image);
-  await askAndCompare({ name: image.name, question: "識別番号 PX-3665033 の水温は何℃ですか？", expected: /19\s*℃/, format: "image", screenshotPrefix: "12" });
+  await askAndCompare({ name: image.name, question: `識別番号 ${imageId} の水温は何℃ですか？`, expected: /19\s*℃/, format: "image", screenshotPrefix: "12" });
   await askAndCompare({ name: pdf.name, question: "ソラノ光路の体験時間は何分ですか？", expected: /23\s*分/, format: "pdf", screenshotPrefix: "14" });
   await askAndCompare({ name: audio.name, question: "星くずドームの最終案内は何時何分ですか？", expected: /(3\s*時\s*40\s*分|15\s*時\s*40\s*分|15:40)/, format: "audio", screenshotPrefix: "15" });
 
@@ -237,11 +236,12 @@ try {
   await page.getByRole("button", { name: "別の資料を追加" }).click();
   await page.locator('.dropzone input[type="file"]').setInputFiles({ name: "fictional-broken.pdf", mimeType: "application/pdf", buffer: Buffer.from("%PDF-1.4\nnot a valid document") });
   const invalidResponse = page.waitForResponse((response) => response.request().method() === "POST" && new URL(response.url()).pathname === "/api/documents");
-  await page.getByRole("button", { name: "資料を追加", exact: true }).click();
+  await page.getByRole("button", { name: "追加", exact: true }).click();
   assert.equal((await invalidResponse).status(), 400);
-  await page.getByRole("button", { name: "ファイルを選び直す" }).waitFor();
+  const retry = page.getByRole("alert").getByRole("button", { name: "ファイルを選び直す" });
+  await retry.waitFor();
   await capture("17_upload_error.png");
-  await page.getByRole("button", { name: "ファイルを選び直す" }).click();
+  await retry.click();
   await page.locator('.dropzone input[type="file"]').waitFor();
   evidence.checks.push("Broken PDF rejection displayed a choose-again recovery action");
 
@@ -255,10 +255,11 @@ try {
   await page.getByRole("button", { name: "資料から調べる" }).click();
   const smallAnswer = await (await smallResponse).json();
   assert.equal(smallAnswer.status, "answered");
+  await page.locator(".source-chip").filter({ hasText: pdf.name }).first().click();
   await page.locator(".source-card").filter({ hasText: pdf.name }).waitFor();
   await capture("20_answer_1024.png");
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth + 1), false, "1024px horizontal overflow");
-  await page.locator(".source-card").filter({ hasText: pdf.name }).getByRole("button", { name: "元資料と比較する" }).click();
+  await page.locator(".source-card").filter({ hasText: pdf.name }).getByRole("button", { name: "元資料を開く" }).click();
   await page.locator(".source-comparison-grid").waitFor();
   await capture("21_comparison_1024.png");
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth + 1), false, "1024px comparison overflow");

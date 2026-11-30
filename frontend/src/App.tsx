@@ -1,77 +1,38 @@
 // Copyright (C) 2026 yutoo77
 // SPDX-License-Identifier: AGPL-3.0-only
 
-import { forwardRef, useCallback, useEffect, useId, useRef, useState } from "react";
-import type { ButtonHTMLAttributes, PointerEvent as ReactPointerEvent } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import type { PointerEvent as ReactPointerEvent } from "react";
 import { api, DEFAULT_RETRIEVAL_MODE } from "./api";
-import type { Answer, ExtractedUnit, Health, Job, MuseumDocument, Page, RetrievalMode, Source, UnitKind } from "./types";
-
+import { Icon, IconButton, Popover } from "./controls";
+import { documentIcon, kindLabels, locationText, retrievalModeLabels, secondText } from "./presentation";
+import QuestionWorkspace from "./QuestionWorkspace";
+import type { Answer, ExtractedUnit, Health, Job, MuseumDocument, Page, RetrievalMode, Source } from "./types";
 const nav: { id: Page; label: string }[] = [
-  { id: "import", label: "資料を取り込む" },
-  { id: "documents", label: "保存した資料" },
   { id: "ask", label: "質問する" },
+  { id: "documents", label: "保存した資料" },
+  { id: "import", label: "資料を取り込む" },
 ];
 
-type IconName = Page | "help" | "close" | "external" | "zoomIn" | "zoomOut";
-
-function Icon({ name }: { name: IconName }) {
-  const paths: Record<IconName, React.ReactNode> = {
-    import: <><path d="M12 3v11m0 0 4-4m-4 4-4-4" /><path d="M4 15v4a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-4" /></>,
-    documents: <><path d="M7 3h7l4 4v14H7a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2Z" /><path d="M14 3v5h4M9 12h6M9 16h6" /></>,
-    ask: <><circle cx="10.5" cy="10.5" r="6.5" /><path d="m15.5 15.5 5 5" /></>,
-    help: <><circle cx="12" cy="12" r="9" /><path d="M9.7 9a2.5 2.5 0 1 1 4.4 1.6c-.6.7-2.1 1.2-2.1 2.7" /><path d="M12 17h.01" /></>,
-    close: <path d="M5 5l14 14M19 5 5 19" />,
-    external: <><path d="M13 5h6v6M19 5l-9 9" /><path d="M19 13v5a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1h5" /></>,
-    zoomIn: <><circle cx="10.5" cy="10.5" r="6.5" /><path d="m15.5 15.5 5 5M10.5 8v5M8 10.5h5" /></>,
-    zoomOut: <><circle cx="10.5" cy="10.5" r="6.5" /><path d="m15.5 15.5 5 5M8 10.5h5" /></>,
-  };
-  return <svg className="app-icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">{paths[name]}</svg>;
-}
-
-type IconButtonProps = ButtonHTMLAttributes<HTMLButtonElement> & { icon: IconName; tooltip: string };
-
-const IconButton = forwardRef<HTMLButtonElement, IconButtonProps>(function IconButton({ icon, tooltip, className = "", onKeyDown, onBlur, ...props }, ref) {
-  const tooltipId = useId();
-  const [dismissed, setDismissed] = useState(false);
-  return <span className="icon-action" data-dismissed={dismissed} onPointerEnter={() => setDismissed(false)}>
-    <button {...props} ref={ref} className={`icon-button ${className}`} aria-label={tooltip} aria-describedby={tooltipId} onBlur={(event) => { setDismissed(false); onBlur?.(event); }} onKeyDown={(event) => { if (event.key === "Escape") setDismissed(true); onKeyDown?.(event); }}><Icon name={icon} /></button>
-    <span className="icon-tooltip" id={tooltipId} role="tooltip">{tooltip}</span>
-  </span>;
-});
-
-const kindLabels: Record<UnitKind, string> = {
-  pdf_text: "PDFの文字",
-  table: "表の構造",
-  image_interpretation: "画像のAI解釈",
-  audio_transcript: "音声認識",
-};
-
 const defaultRetrievalModes: RetrievalMode[] = [DEFAULT_RETRIEVAL_MODE, "legacy", "dense", "hybrid"];
-const retrievalModeLabels: Record<RetrievalMode, string> = {
-  legacy: "従来方式",
-  bm25: "語句の一致（BM25）",
-  dense: "意味の近さ（Qdrant）",
-  hybrid: "語句＋意味（Hybrid）",
-  visual: "ページ画像から探す",
-  multimodal: "文字＋画像から探す",
-  agentic: "探し方を自動選択",
-};
-
 const availableRetrievalModes = (health: Health | null): RetrievalMode[] => {
   const advertised = health?.retrieval_modes?.filter((mode) => Object.hasOwn(retrievalModeLabels, mode));
   return advertised?.length ? [...new Set(advertised)] : defaultRetrievalModes;
 };
 
 const statusLabels: Record<string, string> = {
-  draft: "確認待ち",
-  reviewed: "確認済み",
-  indexed: "検索に登録済み",
+  draft: "読み取り前",
+  reviewed: "未登録",
+  indexed: "登録済み",
   failed: "処理失敗",
   superseded: "旧版",
 };
 
+const rereadLabel = "読み取りをやり直す";
+const rebuildSearchLabel = "検索用データを作り直す";
+
 const documentStatus = (doc: MuseumDocument): string =>
-  doc.original_available === false ? "原本が見つかりません" : doc.reindex_required ? "検索情報の更新が必要" : statusLabels[doc.status] ?? doc.status;
+  doc.original_available === false ? "原本なし" : doc.reindex_required ? "要更新" : doc.status === "draft" && doc.units?.length > 0 ? "確認待ち" : statusLabels[doc.status] ?? doc.status;
 
 const documentStatusClass = (doc: MuseumDocument): string =>
   doc.original_available === false ? "status-failed" : doc.reindex_required ? "status-warning" : `status-${doc.status}`;
@@ -89,16 +50,6 @@ const dateText = (value?: string): string => {
 const dateTimeText = (value: string): string => {
   const date = new Date(value);
   return Number.isNaN(date.getTime()) ? value : new Intl.DateTimeFormat("ja-JP", { dateStyle: "short", timeStyle: "short" }).format(date);
-};
-
-const secondText = (value: number | null | undefined): string =>
-  value == null ? "時刻未確定" : `${value.toFixed(1)}秒`;
-
-const locationText = (unit: { kind?: UnitKind; page_number: number | null; start_sec: number | null; end_sec: number | null }): string => {
-  if (unit.page_number != null) return `${unit.page_number}ページ`;
-  if (unit.start_sec != null) return `${secondText(unit.start_sec)}–${secondText(unit.end_sec)}`;
-  if (unit.kind === "image_interpretation") return "画像全体";
-  return "位置未確定";
 };
 
 const fileKind = (doc: MuseumDocument): string => {
@@ -128,12 +79,11 @@ type ComparisonTarget = {
   unitId: string;
   page: number | null;
   time: number | null;
-  fromAnswer: boolean;
-  fromClarification?: boolean;
-  snippet?: string;
+  fromClarification: boolean;
+  snippet: string;
 };
 
-type ScrollTarget = { area: "job" | "review" | "answer" | "upload" | "comparison"; documentId?: string };
+type ScrollTarget = { area: "job" | "review" | "answer" | "upload" | "comparison" | "document"; documentId?: string };
 
 function OriginalPreview({
   doc,
@@ -183,6 +133,7 @@ function OriginalPreview({
   };
 
   const resetZoom = () => {
+    if (zoom === 100) return;
     setZoom(100);
     viewportRef.current?.scrollTo(0, 0);
   };
@@ -211,19 +162,10 @@ function OriginalPreview({
 
   return (
     <section className="original-panel" aria-label="元資料">
-      <div className="panel-heading">
-        <div>
-          <h3>元資料</h3>
-        </div>
-        {!missingOriginal && <a className="text-link with-icon" href={isPdf ? `${original}#page=${currentPage}` : original} target="_blank" rel="noopener noreferrer">
-          {isPdf ? "元PDFを開く" : doc.mime_type.startsWith("image/") ? "元画像を開く" : doc.mime_type.startsWith("audio/") ? "元音声を開く" : "別画面で開く"}<Icon name="external" />
-        </a>}
-      </div>
-      {!missingOriginal && (isPdf || doc.mime_type.startsWith("image/")) && <div className="preview-controls" role="group" aria-label="元資料の表示倍率">
+      {!missingOriginal && !pdfError && (isPdf || doc.mime_type.startsWith("image/")) && <div className="preview-controls" role="group" aria-label="元資料の表示倍率">
         <IconButton icon="zoomOut" tooltip="縮小" type="button" disabled={zoom <= 100} onClick={() => setZoom((current) => Math.max(100, current - 50))} />
-        <output aria-live="polite">{zoom}%</output>
+        <button className="preview-scale" type="button" aria-label={`${zoom}%。表示を戻す`} aria-disabled={zoom === 100} title="表示を戻す" onClick={resetZoom}>{zoom}%</button>
         <IconButton icon="zoomIn" tooltip="拡大" type="button" disabled={zoom >= 300} onClick={() => setZoom((current) => Math.min(300, current + 50))} />
-        <button className="preview-reset" type="button" disabled={zoom === 100} onClick={resetZoom}>全体表示</button>
       </div>}
       {missingOriginal ? <p className="warning-note">元資料が見つかりません。回答の根拠として利用しないでください。</p> : isPdf ? (
         <div className="pdf-page">
@@ -234,7 +176,7 @@ function OriginalPreview({
               <button className="inline-button" type="button" disabled={currentPage >= maxPage} onClick={() => onPageChange(currentPage + 1)}>次へ</button>
             </div>}
           </div>
-          {pdfError ? <p className="preview-fallback">ページ画像を表示できません。右上の「元PDFを開く」から確認してください。</p> : <>
+          {pdfError ? <p className="preview-fallback">プレビューを表示できません。<a className="text-link" href={`${original}#page=${currentPage}`} target="_blank" rel="noopener noreferrer">PDFを開く</a></p> : <>
             {pdfLoading && <p className="pdf-page-loading" role="status">ページを表示しています…</p>}
             <div ref={viewportRef} className={previewClass} tabIndex={zoom > 100 ? 0 : -1} aria-label="PDFページ。拡大後はスクロールまたはドラッグで移動できます" {...previewEvents}>
               <img
@@ -262,7 +204,7 @@ function OriginalPreview({
           )}
         </div>
       ) : (
-        <p className="muted">この形式は別画面で確認してください。</p>
+        <p className="muted"><a className="text-link" href={original} target="_blank" rel="noopener noreferrer">ファイルを開く</a></p>
       )}
     </section>
   );
@@ -286,17 +228,14 @@ function UnitEditor({
   readOnly: boolean;
 }) {
   const changed = draft !== (unit.corrected_text ?? unit.extracted_text);
+  const location = locationText(unit);
   return (
     <article className="unit-card">
       <div className="unit-topline">
         <span className="kind-tag">{kindLabels[unit.kind] ?? unit.kind}</span>
-        <button className="inline-button" type="button" onClick={onLocate}>
-          {locationText(unit)}を元資料で見る ↗
-        </button>
+        {location && <button className="inline-button" type="button" aria-label={`原本の${location}を表示`} onClick={onLocate}>{location}</button>}
       </div>
-      <label className="field-label" htmlFor={`unit-${unit.id}`}>
-        確認・修正するテキスト
-      </label>
+      <label className="visually-hidden" htmlFor={`unit-${unit.id}`}>読み取り結果を修正</label>
       <textarea
         id={`unit-${unit.id}`}
         className="unit-textarea"
@@ -306,40 +245,12 @@ function UnitEditor({
         spellCheck={false}
       />
       <div className="unit-footer">
-        <span className="muted-small">
-          {readOnly ? "旧版のため閲覧のみ" : unit.corrected_text != null ? "人の修正を保存済み" : "未修正の抽出結果"}
+        <span className="muted-small" role="status">
+          {readOnly && !saving ? "閲覧のみ" : changed ? "未保存" : unit.corrected_text != null ? "修正済み" : ""}
         </span>
         <button className="button button-quiet" type="button" disabled={readOnly || !changed || saving} onClick={onSave}>
-          {saving ? "保存中…" : "修正を保存"}
+          {saving ? "保存中…" : "保存"}
         </button>
-      </div>
-    </article>
-  );
-}
-
-function SourceCard({ source, onOpen, candidate = false }: { source: Source; onOpen: () => void; candidate?: boolean }) {
-  const [expanded, setExpanded] = useState(false);
-  const snippetId = useId();
-  const isLong = source.snippet.length > 120 || source.snippet.split(/\r?\n/).length > 4;
-  const url = source.original_url || api.originalUrl(source.document_id);
-  const fragment = source.start_sec != null ? `#t=${Math.max(0, source.start_sec)}` : source.page_number != null ? `#page=${source.page_number}` : "";
-  const originalLink = url.includes("#") ? url : `${url}${fragment}`;
-  return (
-    <article className="source-card">
-      <div className="source-card-head">
-        <span className="kind-tag">{kindLabels[source.kind] ?? source.kind}</span>
-        {source.retrieval_origin && <span className="retrieval-origin" title={source.retrieval_origin === "visual" ? "ページ画像で資料候補を見つけました" : "文字情報から資料候補を見つけました"}>{source.retrieval_origin === "visual" ? "画像で候補" : "文字で候補"}</span>}
-      </div>
-      <h3>{source.document_name}</h3>
-      <p className="source-location">{locationText(source)}</p>
-      {source.retrieval_origin === "visual" && <p className="source-grounding">回答には確認済みの文字情報を使用</p>}
-      <blockquote id={snippetId} className={isLong && !expanded ? "is-clamped" : undefined}>{source.snippet}</blockquote>
-      {isLong && <button className="inline-button source-expand" type="button" aria-expanded={expanded} aria-controls={snippetId} onClick={() => setExpanded((current) => !current)}>{expanded ? "閉じる" : "全文を見る"}</button>}
-      <div className="source-links">
-        <button className="inline-button" type="button" onClick={onOpen}>{candidate ? "元資料で確認する" : "元資料と比較する"}</button>
-        <a className="text-link with-icon" href={originalLink} target="_blank" rel="noopener noreferrer">
-          元資料を開く<Icon name="external" />
-        </a>
       </div>
     </article>
   );
@@ -368,12 +279,15 @@ export default function App() {
   const retrievalModes = availableRetrievalModes(health);
   const selectedRetrievalMode = retrievalModes.includes(retrievalMode) ? retrievalMode : retrievalModes[0];
   const [answer, setAnswer] = useState<Answer | null>(null);
+  const [activeSource, setActiveSource] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [errorContext, setErrorContext] = useState<"upload" | "extract" | "approve" | "ask" | "reindex" | null>(null);
   const [previewPage, setPreviewPage] = useState<number | null>(null);
   const [previewTime, setPreviewTime] = useState<number | null>(null);
   const [showUpload, setShowUpload] = useState(false);
+  const [showDocumentDetail, setShowDocumentDetail] = useState(false);
+  const [showRegisteredReview, setShowRegisteredReview] = useState(false);
   const [showHelp, setShowHelp] = useState(false);
   const [comparison, setComparison] = useState<ComparisonTarget | null>(null);
   const [scrollTarget, setScrollTarget] = useState<ScrollTarget | null>(null);
@@ -383,13 +297,18 @@ export default function App() {
   const reviewRef = useRef<HTMLDivElement>(null);
   const answerRef = useRef<HTMLElement>(null);
   const comparisonRef = useRef<HTMLDivElement>(null);
+  const detailRef = useRef<HTMLElement>(null);
   const helpCloseRef = useRef<HTMLButtonElement>(null);
+  const helpTriggerRef = useRef<HTMLButtonElement>(null);
+  const loadSequence = useRef(0);
+  const selection = useRef(selectedId);
 
   useEffect(() => {
     try { window.sessionStorage.setItem("mml.page", page); } catch { /* Private browsing may block storage. */ }
   }, [page]);
 
   useEffect(() => {
+    selection.current = selectedId;
     try {
       if (selectedId) window.sessionStorage.setItem("mml.selectedId", selectedId);
       else window.sessionStorage.removeItem("mml.selectedId");
@@ -417,10 +336,12 @@ export default function App() {
   }, []);
 
   const loadDocument = useCallback(async (id: string) => {
+    const request = ++loadSequence.current;
     const document = await api.getDocument(id);
-    setSelectedDocument(document);
-    setDrafts(Object.fromEntries((document.units ?? []).map((unit) => [unit.id, unit.corrected_text ?? unit.extracted_text])));
-    setReviewConfirmed(false);
+    if (loadSequence.current === request) {
+      setSelectedDocument(document);
+      setReviewConfirmed(false);
+    }
     return document;
   }, []);
 
@@ -431,6 +352,7 @@ export default function App() {
 
   useEffect(() => {
     if (!selectedId) {
+      loadSequence.current += 1;
       setSelectedDocument(null);
       return;
     }
@@ -460,7 +382,7 @@ export default function App() {
           if (current.status === "completed") setAnswer(null);
           await loadDocuments();
           void api.health().then(setHealth).catch(() => {});
-          if (selectedId) await loadDocument(selectedId);
+          if (selection.current) await loadDocument(selection.current);
           if (page === "import" && current.document_id === selectedId) {
             setScrollTarget({ area: current.status === "failed" ? "job" : current.kind === "extract" ? "review" : "job", documentId: selectedId });
           }
@@ -488,6 +410,35 @@ export default function App() {
     setNotice(null);
   };
 
+  const resetQuestionResult = () => {
+    setAnswer(null);
+    setActiveSource(null);
+    if (errorContext === "ask") { setError(null); setErrorContext(null); }
+  };
+
+  const discardDrafts = (doc: MuseumDocument | null) => {
+    if (!doc) return;
+    const ids = new Set(doc.units.map((unit) => unit.id));
+    setDrafts((current) => Object.fromEntries(Object.entries(current).filter(([id]) => !ids.has(id))));
+    setReviewConfirmed(false);
+  };
+
+  const editDraft = (unit: ExtractedUnit, value: string) => {
+    setDrafts((current) => {
+      const next = { ...current };
+      if (value === (unit.corrected_text ?? unit.extracted_text)) delete next[unit.id];
+      else next[unit.id] = value;
+      return next;
+    });
+    setReviewConfirmed(false);
+  };
+
+  const chooseFile = (nextFile: File | null) => {
+    if (busy === "upload" || jobId) return;
+    setFile(nextFile);
+    if (errorContext === "upload") clearMessages();
+  };
+
   const upload = async () => {
     if (!file) return;
     if (hasUnsavedChanges && !window.confirm("保存していない修正があります。破棄して別の資料を追加しますか？")) return;
@@ -495,16 +446,18 @@ export default function App() {
     setBusy("upload");
     try {
       const document = await api.uploadDocument(file);
+      discardDrafts(activeDoc);
       // A revised upload can supersede the source before the new review begins.
       setAnswer(null);
       await loadDocuments();
       setSelectedId(document.id);
+      setShowRegisteredReview(false);
       setFile(null);
       setFileInputKey((current) => current + 1);
       setShowUpload(false);
       setComparison(null);
       setScrollTarget({ area: "job", documentId: document.id });
-      setNotice(document.status === "indexed" ? "同じ内容の資料がすでに登録されています。質問画面から利用できます。" : document.units?.length ? "同じ内容の資料があります。確認・登録の状態を確かめてください。" : "資料を受け付けました。次に読み取りを開始してください。");
+      if (document.status === "indexed" || document.units?.length) setNotice("同じ内容の資料を開きました。");
     } catch (err) {
       setError(errorText(err));
       setErrorContext("upload");
@@ -515,11 +468,13 @@ export default function App() {
 
   const extract = async () => {
     if (!selectedDocument || selectedDocument.status === "superseded") return;
-    if (selectedDocument.status === "indexed" && !window.confirm("再解析が完了すると、新しい内容を確認・登録するまで質問に使われません。失敗時は今の登録内容を保ちます。続けますか？")) return;
+    if (hasUnsavedChanges && !window.confirm("保存していない修正があります。破棄して読み取りをやり直しますか？")) return;
+    if (selectedDocument.status === "indexed" && !window.confirm("読み取り直しが完了すると、もう一度確認・登録するまでこの資料は質問に使えません。続けますか？")) return;
     clearMessages();
     setBusy("extract");
     try {
       const result = await api.extractDocument(selectedDocument.id);
+      discardDrafts(selectedDocument);
       setJob(null);
       setJobId(result.job_id);
       setShowUpload(false);
@@ -539,14 +494,14 @@ export default function App() {
     try {
       await api.updateUnit(unit.id, drafts[unit.id] ?? "");
       const updated = await api.getDocument(selectedDocument.id);
-      setSelectedDocument(updated);
-      setDrafts((current) => Object.fromEntries(updated.units.map((item) => [
-        item.id,
-        item.id === unit.id ? item.corrected_text ?? item.extracted_text : current[item.id] ?? item.corrected_text ?? item.extracted_text,
-      ])));
+      setSelectedDocument((current) => current?.id === updated.id ? updated : current);
+      setDrafts((current) => {
+        const next = { ...current };
+        delete next[unit.id];
+        return next;
+      });
       setReviewConfirmed(false);
       setAnswer(null);
-      setNotice("修正を保存しました。知識への登録はまだ行われていません。");
     } catch (err) {
       setError(errorText(err));
       setErrorContext("approve");
@@ -556,7 +511,7 @@ export default function App() {
   };
 
   const approve = async () => {
-    if (!selectedDocument || selectedDocument.status === "superseded" || !reviewConfirmed) return;
+    if (!selectedDocument || selectedDocument.status === "superseded" || !reviewConfirmed || hasUnsavedChanges || !reviewable) return;
     clearMessages();
     setBusy("approve");
     try {
@@ -567,7 +522,6 @@ export default function App() {
       } else {
         await loadDocuments();
         await loadDocument(result.id);
-        setNotice("確認した内容を知識に登録しました。");
       }
     } catch (err) {
       setError(errorText(err));
@@ -579,7 +533,11 @@ export default function App() {
 
   const reindex = async () => {
     if (!selectedDocument || selectedDocument.status !== "indexed") return;
-    if (!window.confirm("更新が成功するまで以前の検索情報は保持されます。モデルが変わった場合は、更新まで質問を保留します。続けますか？")) return;
+    if (hasUnsavedChanges) {
+      setNotice("未保存の修正を先に保存してください。");
+      return;
+    }
+    if (!window.confirm("本文は変えず、検索用データだけを作り直します。続けますか？")) return;
     clearMessages();
     setBusy("reindex");
     try {
@@ -597,16 +555,18 @@ export default function App() {
   };
 
   const deleteDocument = async () => {
-    if (!selectedDocument || !window.confirm(`「${selectedDocument.name}」と関連する検索索引を削除します。元に戻せません。よろしいですか？`)) return;
+    if (!selectedDocument || !window.confirm(`「${selectedDocument.name}」を削除します。元に戻せません。よろしいですか？`)) return;
     clearMessages();
     setBusy("delete");
     try {
       await api.deleteDocument(selectedDocument.id);
+      discardDrafts(selectedDocument);
       setSelectedId(null);
       setSelectedDocument(null);
+      setShowDocumentDetail(false);
       setAnswer(null);
       await loadDocuments();
-      setNotice("資料と検索索引を削除しました。");
+      setNotice("削除しました。");
     } catch (err) {
       setError(errorText(err));
     } finally {
@@ -619,6 +579,7 @@ export default function App() {
     clearMessages();
     setBusy("ask");
     setAnswer(null);
+    setActiveSource(null);
     try {
       setAnswer(await api.ask(question.trim(), selectedRetrievalMode));
       setScrollTarget({ area: "answer" });
@@ -631,15 +592,22 @@ export default function App() {
   };
 
   const selectDocument = (id: string, target: Page = "documents"): boolean => {
-    if (hasUnsavedChanges && (id !== selectedId || (page === "import" && target !== "import")) && !window.confirm("保存していない修正があります。破棄して画面を切り替えますか？")) return false;
+    if (hasUnsavedChanges && id !== selectedId) {
+      if (!window.confirm("保存していない修正があります。破棄して別の資料を開きますか？")) return false;
+      discardDrafts(activeDoc);
+    }
     clearMessages();
     setSelectedId(id);
     setPage(target);
+    setShowDocumentDetail(target === "documents");
+    setShowRegisteredReview(false);
+    setShowUpload(false);
     setShowHelp(false);
-    setScrollTarget(null);
+    setScrollTarget(target === "documents" ? { area: "document", documentId: id } : null);
     setPreviewPage(null);
     setPreviewTime(null);
     setComparison(null);
+    window.scrollTo({ top: 0, behavior: "instant" });
     return true;
   };
 
@@ -647,26 +615,20 @@ export default function App() {
     if (!selectDocument(source.document_id, "documents")) return;
     setPreviewPage(source.page_number);
     setPreviewTime(source.start_sec);
-    setComparison({ documentId: source.document_id, unitId: source.unit_id, page: source.page_number, time: source.start_sec, fromAnswer: true, fromClarification: answer?.status === "needs_clarification", snippet: source.snippet });
+    setComparison({ documentId: source.document_id, unitId: source.unit_id, page: source.page_number, time: source.start_sec, fromClarification: answer?.status === "needs_clarification", snippet: source.snippet });
     setScrollTarget({ area: "comparison", documentId: source.document_id });
   };
 
-  const compareDocument = (doc: MuseumDocument) => {
-    const unit = doc.units?.[0];
-    if (!unit) return;
-    setPreviewPage(unit.page_number);
-    setPreviewTime(unit.start_sec);
-    setComparison({ documentId: doc.id, unitId: unit.id, page: unit.page_number, time: unit.start_sec, fromAnswer: false });
-    setScrollTarget({ area: "comparison", documentId: doc.id });
+  const returnFromComparison = () => {
+    setComparison(null);
+    setPage("ask");
+    setScrollTarget({ area: "answer" });
   };
 
-  const returnFromComparison = () => {
-    const fromAnswer = comparison?.fromAnswer;
-    setComparison(null);
-    if (fromAnswer) {
-      setPage("ask");
-      setScrollTarget({ area: "answer" });
-    } else window.scrollTo({ top: 0, behavior: "instant" });
+  const showLibrary = () => {
+    setShowDocumentDetail(false);
+    window.scrollTo({ top: 0, behavior: "instant" });
+    if (selectedId) window.requestAnimationFrame(() => document.getElementById(`document-row-${selectedId}`)?.focus({ preventScroll: true }));
   };
 
   const showCurrentJob = () => {
@@ -693,28 +655,41 @@ export default function App() {
   const sourceUnit = comparison && activeDoc?.id === comparison.documentId
     ? activeDoc.units.find((unit) => unit.id === comparison.unitId)
     : null;
+  const sourceText = sourceUnit?.corrected_text ?? sourceUnit?.extracted_text;
+  const sourceLocation = sourceUnit && locationText(sourceUnit);
   const isOldVersion = activeDoc?.status === "superseded";
-  const reviewable = Boolean(activeDoc && activeDoc.original_available !== false && activeDoc.units?.length && activeDoc.units.every((unit) => (drafts[unit.id] ?? "").trim()));
-  const hasUnsavedChanges = Boolean(activeDoc?.units?.some((unit) => (drafts[unit.id] ?? "") !== (unit.corrected_text ?? unit.extracted_text)));
+  const showReread = Boolean(!isOldVersion && activeDoc?.units.length);
+  const showRebuildInMenu = activeDoc?.status === "indexed" && !activeDoc.reindex_required;
+  const documentActionsBusy = busy !== null || Boolean(jobId);
+  const originalActionDisabled = documentActionsBusy || activeDoc?.original_available === false;
+  const reviewable = Boolean(activeDoc && activeDoc.original_available !== false && activeDoc.units?.length && activeDoc.units.every((unit) => (drafts[unit.id] ?? unit.corrected_text ?? unit.extracted_text).trim()));
+  const hasUnsavedChanges = Boolean(activeDoc?.units?.some((unit) => drafts[unit.id] !== undefined));
   const elapsed = job?.started_at && !Number.isNaN(new Date(job.started_at).getTime())
     ? Math.max(0, Math.floor(((job.finished_at ? new Date(job.finished_at).getTime() : now) - new Date(job.started_at).getTime()) / 1000))
     : null;
   const navigate = (target: Page) => {
-    if (target !== page && page === "import" && hasUnsavedChanges && !window.confirm("保存していない修正があります。この画面を離れますか？")) return;
+    if (target !== page && page === "import" && hasUnsavedChanges && !window.confirm("未保存の修正はこのタブに残ります。画面を切り替えますか？")) return;
     setPage(target);
+    if (target === "documents") setShowDocumentDetail(false);
     setShowHelp(false);
     setScrollTarget(null);
     setComparison(null);
     clearMessages();
+    window.scrollTo({ top: 0, behavior: "instant" });
   };
+
+  const closeHelp = useCallback(() => {
+    setShowHelp(false);
+    helpTriggerRef.current?.focus();
+  }, []);
 
   useEffect(() => {
     if (!showHelp) return;
     helpCloseRef.current?.focus();
-    const closeOnEscape = (event: KeyboardEvent) => { if (event.key === "Escape") setShowHelp(false); };
+    const closeOnEscape = (event: KeyboardEvent) => { if (event.key === "Escape") closeHelp(); };
     window.addEventListener("keydown", closeOnEscape);
     return () => window.removeEventListener("keydown", closeOnEscape);
-  }, [showHelp]);
+  }, [showHelp, closeHelp]);
 
   useEffect(() => {
     if (!scrollTarget) return;
@@ -723,15 +698,16 @@ export default function App() {
       : scrollTarget.area === "job" ? jobRef.current ?? workflowRef.current
       : scrollTarget.area === "review" ? reviewRef.current
       : scrollTarget.area === "answer" ? answerRef.current
+      : scrollTarget.area === "document" ? detailRef.current
       : comparisonRef.current;
     if (!element) return;
     const frame = window.requestAnimationFrame(() => {
-      element.scrollIntoView({ behavior: "instant", block: "start" });
-      if (scrollTarget.area === "comparison" || scrollTarget.area === "answer") element.focus({ preventScroll: true });
+      element.scrollIntoView({ behavior: "instant", block: ["answer", "document", "comparison"].includes(scrollTarget.area) ? "nearest" : "start" });
+      if (scrollTarget.area === "comparison" || scrollTarget.area === "answer" || scrollTarget.area === "document") element.focus({ preventScroll: true });
       setScrollTarget(null);
     });
     return () => window.cancelAnimationFrame(frame);
-  }, [scrollTarget, activeDoc, activeJob, answer, page, showUpload, comparison]);
+  }, [scrollTarget, activeDoc, activeJob, answer, page, showUpload, comparison, showRegisteredReview]);
 
   useEffect(() => {
     if (!hasUnsavedChanges) return;
@@ -742,182 +718,173 @@ export default function App() {
   return (
     <div className="app-shell">
       <aside className="sidebar">
-        <div className="brand">
-          <span className="brand-mark" aria-hidden="true"><i /><i /><i /><i /></span>
-          <div><strong>Museum<br />Multimodal Lab</strong><small>ローカル研究デモ</small></div>
-        </div>
+        <div className="rail-brand" aria-hidden="true"><span className="brand-mark"><i /><i /><i /><i /></span></div>
         <nav className="nav" aria-label="画面">
           {nav.map((item) => (
-            <button key={item.id} type="button" className={`nav-item ${page === item.id ? "active" : ""}`} onClick={() => navigate(item.id)} aria-current={page === item.id ? "page" : undefined}>
-              <Icon name={item.id} />{item.label}
-            </button>
+            <IconButton key={item.id} icon={item.id} tooltip={item.label}
+              className={`nav-item ${page === item.id ? "active" : ""}`} onClick={() => navigate(item.id)} aria-current={page === item.id ? "page" : undefined} />
           ))}
         </nav>
-        <div className="sidebar-bottom">
-          <div className="local-indicator"><span className="local-dot" /> このPC内で処理</div>
-          <p>{health && documentsLoaded ? `現行${visibleDocuments.length}件 · ${health.ollama?.available ? "ローカルAI接続中" : "AI未接続"}${health.stale_index_count ? ` · 要更新${health.stale_index_count}件` : ""}` : "状態を確認中"}</p>
-        </div>
       </aside>
 
       <main className="main-content">
         <div className="topbar">
-          <span className="topbar-caption">職員が確認して使う実験アプリ</span>
+          <div className="topbar-brand"><strong>Museum Multimodal Lab</strong></div>
           <div className="topbar-actions">
             {job && jobId && <button className="topbar-job" type="button" onClick={showCurrentJob}>処理中 · 状況を見る</button>}
-            <IconButton icon="help" tooltip={showHelp ? "使い方を閉じる" : "使い方を開く"} type="button" aria-expanded={showHelp} aria-controls="app-help" onClick={() => setShowHelp((current) => !current)} />
+            {!jobId && health?.ollama.available === false && <span className="topbar-ai-warning" role="status">AI未接続</span>}
+            <IconButton ref={helpTriggerRef} icon="help" tooltip={showHelp ? "使い方を閉じる" : "使い方を開く"} aria-expanded={showHelp} aria-controls="app-help" onClick={() => showHelp ? closeHelp() : setShowHelp(true)} />
           </div>
         </div>
         {showHelp && <aside className="help-panel" id="app-help" aria-label="使い方">
-          <div className="panel-heading"><div><p className="eyebrow">使い方</p><h2>6つの操作</h2></div><IconButton ref={helpCloseRef} icon="close" tooltip="使い方を閉じる" type="button" onClick={() => setShowHelp(false)} /></div>
+          <div className="panel-heading"><div><p className="eyebrow">使い方</p><h2>6つの操作</h2></div><IconButton ref={helpCloseRef} icon="close" tooltip="使い方を閉じる" onClick={closeHelp} /></div>
           <ol><li>資料を追加</li><li>内容を読み取る</li><li>原本と照合し、必要なら修正</li><li>確認して知識に登録</li><li>資料に質問</li><li>根拠を元資料で確かめる</li></ol>
           <p>自動の読み取りは誤ることがあります。確認して登録した内容だけを質問に使います。回答は職員が確かめるための案です。</p>
+          <details><summary>画面の移動・検索方法</summary><ul className="help-icons">{nav.map((item) => <li key={item.id}><Icon name={item.id} />{item.label}</li>)}<li><Icon name="settings" />検索方法（質問欄の左下）</li></ul></details>
           <details><summary>対応形式・待ち時間</summary><p>PDF（10ページ・20 MBまで）、PNG/JPEG、短いWAV音声に対応。画像や音声の読み取りは時間がかかる場合があります。工程と経過時間を画面に表示します。</p></details>
-          <details><summary>再解析・保存について</summary><p>再解析が成功すると新しい結果の確認・登録が必要です。再解析に失敗した場合は以前の登録内容を保持します。検索用情報の更新は成功後に置き換えます。資料と処理結果はこのPC内に保存されます。</p></details>
-          <details><summary>技術情報</summary><p>研究用のローカルデモです。外部AI APIは使用しません。画像：{health?.models?.vision ?? "未確認"}／音声：{health?.models?.asr ?? "未確認"}／回答：{health?.models?.answer ?? "未確認"}／検索：{health?.models?.embedding ?? "未確認"}。AIが未接続ならローカルモデルの起動を確認してください。</p></details>
+          <details><summary>保存と登録の違い</summary><p>「保存」は修正を残すだけです。原本と照らし合わせて「登録」した本文が質問に使われます。</p></details>
+          <details><summary>読み取り直し・検索の更新</summary><dl className="help-definitions">
+            <dt>{rereadLabel}</dt><dd>原本からもう一度読み取ります。成功すると、新しい結果の確認と登録が必要です。失敗しても登録済みの本文は残ります。</dd>
+            <dt>{rebuildSearchLabel}</dt><dd>登録した本文は変えず、検索のためのデータだけを作り直します。資料が「要更新」のときに使います。</dd>
+          </dl></details>
+          <details><summary>技術情報</summary><p>このPC内で処理します。現行{visibleDocuments.length}件{health?.stale_index_count ? ` · 要更新${health.stale_index_count}件` : ""}。</p><dl className="diagnostics"><dt>AI接続</dt><dd>{health ? health.ollama.available ? "接続済み" : "未接続" : "未確認"}</dd><dt>回答</dt><dd>{health?.models?.answer ?? "未確認"}</dd><dt>文字の索引</dt><dd>{health?.models?.embedding ?? "未確認"}</dd><dt>画像の読み取り</dt><dd>{health?.models?.vision ?? "未確認"}</dd><dt>音声の読み取り</dt><dd>{health?.models?.asr ?? "未確認"}</dd><dt>視覚検索</dt><dd>{health?.visual_retrieval ?? "未確認"}</dd></dl><p>AIが未接続の場合は、このPCのOllamaが起動しているか確認してください。</p></details>
         </aside>}
-        {error && !showingJobError && <div className="banner banner-error" role="alert"><span>{error}</span><div className="banner-actions">{errorContext === "upload" && <button className="banner-retry" type="button" onClick={() => { setFile(null); setFileInputKey((current) => current + 1); setShowUpload(true); setPage("import"); setScrollTarget({ area: "upload" }); clearMessages(); }}>ファイルを選び直す</button>}<IconButton icon="close" tooltip="エラーを閉じる" type="button" onClick={() => { setError(null); setErrorContext(null); }} /></div></div>}
+        {error && !showingJobError && !(page === "ask" && errorContext === "ask" && hasSearchableDocument) && <div className="banner banner-error" role="alert"><span>{error}</span><div className="banner-actions">{errorContext === "upload" && <button className="banner-retry" type="button" onClick={() => { setFile(null); setFileInputKey((current) => current + 1); setShowUpload(true); setPage("import"); setScrollTarget({ area: "upload" }); clearMessages(); }}>ファイルを選び直す</button>}<IconButton icon="close" tooltip="エラーを閉じる" type="button" onClick={() => { setError(null); setErrorContext(null); }} /></div></div>}
         {notice && <div className="banner banner-notice" role="status"><span>{notice}</span><IconButton icon="close" tooltip="通知を閉じる" type="button" onClick={() => setNotice(null)} /></div>}
 
         {page === "import" && (
-          <div className="page-content import-page">
-            <header className="page-header"><p className="eyebrow">01 / 取り込み</p><h1>{!activeDoc || activeJob && jobId ? "資料を取り込む" : activeDoc.units?.length ? activeDoc.status === "indexed" ? "資料を登録しました" : "内容を確認する" : "資料を読み取る"}</h1></header>
-            {activeDoc && (
+          <div className={`page-content import-page ${!activeDoc || showUpload ? "select-file" : ""}`}>
+            {activeDoc && !showUpload && (
               <section className="workflow-section" ref={workflowRef}>
-                <div className="section-title"><div><p className="eyebrow">現在の資料</p><h2>{activeDoc.name}</h2></div><span className={`status-pill ${activeJob && jobId ? "status-running" : documentStatusClass(activeDoc)}`}>{activeJob && jobId ? jobStatusLabel(activeJob, activeDoc) : documentStatus(activeDoc)}</span></div>
-                <div className="workflow-toolbar"><span>{fileKind(activeDoc)} · 版 {activeDoc.version}</span>{!jobId && busy === null && <button className="inline-button" type="button" onClick={() => { setShowUpload(true); setScrollTarget({ area: "upload" }); }}>別の資料を追加</button>}</div>
+                <header className="workflow-title"><h1>{activeDoc.name}</h1>
+                  {!jobId && busy === null && <IconButton icon="add" tooltip="別の資料を追加" onClick={() => { setShowUpload(true); window.scrollTo({ top: 0, behavior: "instant" }); }} />}
+                </header>
                 {activeDoc.warning && <p className="warning-note">{activeDoc.warning}</p>}
                 {activeDoc.error && !jobId && activeJob?.status !== "failed" && <p className="warning-note">前回の処理: {activeDoc.error}</p>}
-                {activeDoc.reindex_required && <p className="warning-note">検索モデルが変わりました。この資料の検索用知識を更新してください。</p>}
                 {isOldVersion && <p className="old-version-note">この資料は旧版です。原本と抽出内容を閲覧できますが、検索には使われません。</p>}
                 {activeJob && jobId && <div className={`job-state ${activeJob.status}`} role="status" aria-live="polite" ref={jobRef}><div><strong>{jobStage(activeJob)}</strong><span>{elapsed != null ? `経過 ${elapsed} 秒` : "受付中"}</span></div>{activeJob.kind === "approve" && activeDoc.status === "indexed" && <p>更新が成功するまで、以前の検索情報を保持します。</p>}</div>}
                 {activeJob?.status === "failed" && !jobId && <div className="job-state failed" role="alert" ref={jobRef}><strong>{jobStage(activeJob)}</strong><p>{activeJob.error || "資料の状態を確認してください。"}</p>{activeJob.kind === "extract" ? <button className="button button-quiet" type="button" disabled={busy !== null} onClick={() => void extract()}>もう一度読み取る</button> : activeDoc.status === "indexed" ? <button className="button button-quiet" type="button" disabled={busy !== null} onClick={() => void reindex()}>検索情報をもう一度更新</button> : <button className="button button-quiet" type="button" onClick={() => setScrollTarget({ area: "review", documentId: activeDoc.id })}>内容を確認する</button>}</div>}
-                {!activeDoc.units?.length && !jobId && <div className="step-block" ref={jobRef}><div><h3>内容を読み取る</h3><p>読み取り後に原本と照らし合わせます。</p></div><button className="button button-primary" type="button" disabled={busy !== null || isOldVersion || activeDoc.original_available === false} onClick={() => void extract()}>{busy === "extract" ? "開始中…" : "読み取りを開始"}</button></div>}
-                {activeDoc.status === "indexed" && !jobId && <div className={`registered-next ${activeDoc.reindex_required ? "needs-update" : ""}`} ref={activeJob?.status === "failed" ? undefined : jobRef}><div><strong>{activeDoc.reindex_required ? "検索情報の更新が必要です" : "知識に登録済み"}</strong><p>{activeDoc.reindex_required ? "更新後に質問できます。" : "この資料について質問できます。"}</p></div><button className="button button-primary" type="button" disabled={busy !== null || activeDoc.original_available === false} onClick={() => activeDoc.reindex_required ? void reindex() : navigate("ask")}>{activeDoc.reindex_required ? "検索情報を更新" : "資料に質問する"}</button></div>}
-                {activeDoc.units?.length > 0 && (
+                {!activeDoc.units?.length && !jobId && activeJob?.status !== "failed" && <div className="step-block" ref={jobRef}><button className="button button-primary" type="button" disabled={busy !== null || isOldVersion || activeDoc.original_available === false} onClick={() => void extract()}>{busy === "extract" ? "開始中…" : "読み取りを開始"}</button></div>}
+                {activeDoc.status === "indexed" && !jobId && <div className={`registered-next ${activeDoc.reindex_required ? "needs-update" : ""}`} ref={activeJob?.status === "failed" ? undefined : jobRef}><div><strong>{activeDoc.reindex_required ? "検索の準備が必要です" : "登録済み"}</strong><div><button className="inline-button registered-edit" type="button" aria-expanded={showRegisteredReview} onClick={() => setShowRegisteredReview(!showRegisteredReview)}>{showRegisteredReview ? "本文を閉じる" : "本文を表示"}</button></div></div><button className="button button-primary" type="button" disabled={originalActionDisabled} onClick={() => activeDoc.reindex_required ? void reindex() : navigate("ask")}>{activeDoc.reindex_required ? rebuildSearchLabel : "質問する"}</button></div>}
+                {activeDoc.units?.length > 0 && !jobId && (activeDoc.status !== "indexed" || showRegisteredReview) && (
                   <>
-                    <div className="step-heading" ref={reviewRef}><span className="step-number">2</span><div><h3>元資料と照らし合わせる</h3><p>数値や固有名詞を確認してください。</p></div></div>
-                    <div className="review-grid">
+                    <div className="review-grid" ref={reviewRef} role="region" aria-label="原本と読み取り結果">
                       <OriginalPreview doc={activeDoc} page={previewPage} time={previewTime} onPageChange={setPreviewPage} />
-                      <div className="unit-list">{activeDoc.units.map((unit) => <UnitEditor key={unit.id} unit={unit} draft={drafts[unit.id] ?? unit.corrected_text ?? unit.extracted_text} onDraft={(value) => { setDrafts((current) => ({ ...current, [unit.id]: value })); setReviewConfirmed(false); }} onSave={() => void saveUnit(unit)} onLocate={() => locateUnit(unit)} saving={busy === unit.id} readOnly={isOldVersion || Boolean(jobId)} />)}</div>
+                      <div className="unit-list">{activeDoc.units.map((unit) => <UnitEditor key={unit.id} unit={unit} draft={drafts[unit.id] ?? unit.corrected_text ?? unit.extracted_text} onDraft={(value) => editDraft(unit, value)} onSave={() => void saveUnit(unit)} onLocate={() => locateUnit(unit)} saving={busy === unit.id} readOnly={isOldVersion || busy === unit.id} />)}</div>
                     </div>
-                    {activeDoc.status !== "indexed" && <div className="approve-panel">
-                      <span className="step-number">3</span>
+                    {!isOldVersion && activeDoc.status !== "indexed" && <div className="approve-panel">
                       <div>
-                        <h3>確認して知識に登録</h3>
-                        <p>確認した内容だけを質問に使います。</p>
-                        <label className="check-row"><input type="checkbox" disabled={isOldVersion || activeDoc.original_available === false || Boolean(jobId)} checked={reviewConfirmed} onChange={(event) => setReviewConfirmed(event.target.checked)} /> 元資料と抽出内容を確認しました</label>
+                        <label className="check-row"><input type="checkbox" disabled={isOldVersion || activeDoc.original_available === false || Boolean(jobId)} checked={reviewConfirmed} onChange={(event) => setReviewConfirmed(event.target.checked)} /> 原本と照合しました</label>
                         {!isOldVersion && hasUnsavedChanges && <p className="warning-note">保存していない修正があります。先に各テキストを保存してください。</p>}
                       </div>
-                      <button className="button button-primary" type="button" disabled={isOldVersion || !reviewConfirmed || !reviewable || hasUnsavedChanges || Boolean(jobId) || busy !== null} onClick={() => void approve()}>{busy === "approve" ? "登録中…" : "知識に登録"}</button>
+                      <button className="button button-primary" type="button" disabled={isOldVersion || !reviewConfirmed || !reviewable || hasUnsavedChanges || Boolean(jobId) || busy !== null} onClick={() => void approve()}>{busy === "approve" ? "登録中…" : "登録"}</button>
                     </div>}
                   </>
                 )}
-                {!isOldVersion && activeDoc.units?.length > 0 && <details className="secondary-operations"><summary>この資料の操作</summary><button className="button button-quiet" type="button" disabled={Boolean(jobId) || busy !== null || activeDoc.original_available === false} onClick={() => void extract()}>再解析する</button><span>再解析が完了すると、新しい内容の確認・登録が必要です。失敗時は以前の登録内容を保持します。</span></details>}
-                <details className="technical-details"><summary>資料の詳細</summary><p>版 {activeDoc.version} · 抽出結果 {activeDoc.units?.length ?? 0}件 · 読み取り方法 {activeDoc.extraction_model ?? "未解析"}</p></details>
+                {!jobId && <div className="workflow-extras">
+                  {showReread && <Popover icon="more" label="この資料の操作" className="management-menu">{(close) => <button type="button" disabled={originalActionDisabled} onClick={() => { close(); void extract(); }}>{rereadLabel}</button>}</Popover>}
+                  <details className="technical-details"><summary>詳細</summary><p>版 {activeDoc.version} · 抽出結果 {activeDoc.units?.length ?? 0}件 · 読み取り方法 {activeDoc.extraction_model ?? "未解析"}</p></details>
+                </div>}
               </section>
             )}
-            {(!activeDoc || showUpload) && !jobId && <section className="panel upload-panel" ref={uploadRef}>
-              <div className="panel-heading"><h2>{activeDoc ? "別の資料を追加" : "新しい資料"}</h2>{activeDoc && <button className="inline-button" type="button" onClick={() => setShowUpload(false)}>閉じる</button>}</div>
-              <label className="dropzone" onDragOver={(event) => event.preventDefault()} onDrop={(event) => { event.preventDefault(); setFile(event.dataTransfer.files[0] ?? null); }}>
-                <input key={fileInputKey} type="file" accept=".pdf,.png,.jpg,.jpeg,.wav,application/pdf,image/png,image/jpeg,audio/wav" onChange={(event) => setFile(event.target.files?.[0] ?? null)} />
-                <span className="dropzone-icon" aria-hidden="true">＋</span><strong>{file ? file.name : "ファイルを選ぶ、またはここへドロップ"}</strong>
-                <small>{file ? `${(file.size / 1024 / 1024).toFixed(1)} MB` : "PDF・画像・短いWAV音声（20 MBまで）"}</small>
+            {(!activeDoc || showUpload) && !jobId && <section className="upload-panel" ref={uploadRef} aria-label="ファイルを追加">
+              <h1 className="visually-hidden">資料を取り込む</h1>
+              {activeDoc && <IconButton icon="back" className="upload-back" tooltip="開いていた資料へ戻る" onClick={() => { clearMessages(); setShowUpload(false); }} />}
+              <label className="dropzone" onDragOver={(event) => event.preventDefault()} onDrop={(event) => { event.preventDefault(); if (event.dataTransfer.files[0]) chooseFile(event.dataTransfer.files[0]); }}>
+                <input key={fileInputKey} type="file" aria-label={file ? "ファイルを選び直す" : "ファイルを選ぶ"} disabled={busy === "upload"} accept=".pdf,.png,.jpg,.jpeg,.wav,application/pdf,image/png,image/jpeg,audio/wav" onChange={(event) => chooseFile(event.target.files?.[0] ?? null)} />
+                <Icon name={!file ? "add" : file.type.startsWith("image/") ? "image" : file.type.startsWith("audio/") ? "audio" : "pdf"} />
+                {file ? <strong dir="auto">{file.name}</strong> : <span className="drop-instruction"><span>ファイルを選ぶ</span>{" "}<span className="drop-hint"><span>または</span>{" "}<span>ドロップ</span></span></span>}
               </label>
-              <div className="actions-right"><button className="button button-primary" type="button" disabled={!file || busy !== null || Boolean(jobId)} onClick={() => void upload()}>{busy === "upload" ? "受け付け中…" : "資料を追加"}</button></div>
+              <div className="upload-footer"><span>PDF・画像・WAV · 20 MBまで</span>{file && <button className="button button-primary" type="button" disabled={busy !== null || Boolean(jobId)} onClick={() => void upload()}>{busy === "upload" ? "追加中…" : "追加"}</button>}</div>
             </section>}
           </div>
         )}
 
         {page === "documents" && (
-          <div className="page-content">
-            <header className="page-header"><p className="eyebrow">02 / 保存した資料</p><h1>{comparison ? comparison.fromClarification ? "候補の元資料を確認" : "根拠を元資料で確認" : "保存した資料"}</h1>{!comparison && <p>確認して登録した資料だけが質問に使えます。</p>}</header>
+          <div className="page-content library-page">
+            {!showDocumentDetail && !comparison && <header className="page-header library-heading"><h1>資料</h1></header>}
             <div className={`library-layout ${comparison ? "comparing" : ""}`}>
-              {!comparison && <section className="document-list panel" aria-label="資料一覧">
-                <div className="panel-heading"><h2>資料一覧</h2><span className="subtle-label">{documents.length}件</span></div>
-                {documents.length === 0 ? <div className="empty-state"><strong>まだ資料がありません</strong><p>「資料を取り込む」から追加できます。</p><button className="button button-quiet" type="button" onClick={() => navigate("import")}>資料を追加する</button></div> : documents.map((doc) => <button className={`document-row ${selectedId === doc.id ? "selected" : ""}`} type="button" key={doc.id} onClick={() => selectDocument(doc.id)}><span className="document-kind">{fileKind(doc)}</span><span className="document-row-body"><strong>{doc.name}</strong><small>{jobId && job?.document_id === doc.id ? jobStatusLabel(job, doc) : documentStatus(doc)} · 版 {doc.version} · {doc.units?.length ?? 0}件 · {dateText(doc.updated_at)}</small></span><span aria-hidden="true">›</span></button>)}
+              {!comparison && !showDocumentDetail && <section className="document-list" aria-label="資料一覧">
+                <div className="library-meta"><span>{documents.length}件</span>{documents.length > 0 && !jobId && <IconButton icon="add" tooltip="新しい資料を追加" onClick={() => { navigate("import"); setShowUpload(true); }} />}</div>
+                {!documentsLoaded ? <p role="status" className="empty-state">資料を確認しています…</p> : documents.length === 0 ? <div className="empty-state"><strong>まだ資料がありません</strong><button className="button button-quiet" type="button" onClick={() => navigate("import")}>追加</button></div> : documents.map((doc) => <button id={`document-row-${doc.id}`} className={`document-row ${selectedId === doc.id ? "selected" : ""}`} type="button" key={doc.id} onClick={() => selectDocument(doc.id)}>
+                  <span className="document-kind"><Icon name={documentIcon(doc)} /><span className="visually-hidden">{fileKind(doc)}</span></span>
+                  <strong>{doc.name}</strong>
+                  <span className={`status-pill ${jobId && job?.document_id === doc.id ? "status-running" : documentStatusClass(doc)}`}>{jobId && job?.document_id === doc.id ? jobStatusLabel(job, doc) : documentStatus(doc)}</span>
+                  <Icon name="chevron" />
+                </button>)}
               </section>}
-              <section className="document-detail">
-                {!activeDoc ? <div className="panel empty-state"><strong>{comparison ? error ? "資料を開けませんでした" : "資料を読み込んでいます" : "資料を選んでください"}</strong><p>原本と抽出内容をここで確認できます。</p>{comparison && error && <button className="button button-quiet" type="button" onClick={returnFromComparison}>戻る</button>}</div> : comparison ? <div className="comparison-view">
-                  <div className="comparison-toolbar" ref={comparisonRef} tabIndex={-1}>
-                    <button className="inline-button" type="button" onClick={returnFromComparison}>{comparison.fromAnswer ? "← 質問結果へ戻る" : "← 資料一覧へ戻る"}</button>
-                    <div><strong>{activeDoc.name}</strong><span>{sourceUnit ? `${fileKind(activeDoc)} · ${locationText(sourceUnit)}` : fileKind(activeDoc)}</span></div>
-                  </div>
+              {(comparison || showDocumentDetail) && <section className="document-detail">
+                {!activeDoc ? <div className="empty-state detail-loading"><IconButton icon="back" tooltip={comparison ? "質問結果へ戻る" : "資料一覧へ戻る"} onClick={comparison ? returnFromComparison : showLibrary} /><strong role="status">{error ? "資料を開けませんでした" : "読み込み中…"}</strong></div> : comparison ? <div className="comparison-view">
+                  <header className="detail-toolbar" ref={comparisonRef} tabIndex={-1}>
+                    <IconButton icon="back" tooltip="質問結果へ戻る" onClick={returnFromComparison} />
+                    <h1>{activeDoc.name}</h1>
+                  </header>
                   {sourceUnit ? <div className="source-comparison-grid">
                     <OriginalPreview doc={activeDoc} page={previewPage ?? comparison.page} time={previewTime ?? comparison.time} onPageChange={setPreviewPage} />
-                    <section className="panel comparison-text" aria-label={comparison.fromClarification ? "候補資料の内容" : comparison.fromAnswer ? "回答に使った資料の内容" : "確認済みの資料の内容"}>
-                      <h2>{comparison.fromClarification ? "候補資料の内容" : comparison.fromAnswer ? "回答に使った箇所" : "確認済みの内容"}</h2>
-                      <p className="comparison-location">{kindLabels[sourceUnit.kind] ?? sourceUnit.kind} · {locationText(sourceUnit)}</p>
-                      <blockquote>{comparison.snippet ?? sourceUnit.corrected_text ?? sourceUnit.extracted_text}</blockquote>
-                      {comparison.snippet && comparison.snippet !== (sourceUnit.corrected_text ?? sourceUnit.extracted_text) && <details><summary>登録した全文を見る</summary><p>{sourceUnit.corrected_text ?? sourceUnit.extracted_text}</p></details>}
-                      {sourceUnit.kind !== "pdf_text" && <p className="comparison-caution">画像・音声の内容は読み取り結果です。原本と照らし合わせてください。</p>}
+                    <section className="comparison-text" aria-label={comparison.fromClarification ? "候補の本文" : "根拠"}>
+                      <h2>{comparison.fromClarification ? "候補の本文" : "根拠"}</h2>
+                      {sourceLocation && <p className="comparison-location">{sourceLocation}</p>}
+                      <blockquote>{comparison.snippet || sourceText}</blockquote>
+                      {comparison.snippet && comparison.snippet !== sourceText && <details><summary>全文を見る</summary><p>{sourceText}</p></details>}
                     </section>
                   </div> : <div className="panel comparison-missing" role="alert">参照した内容がこの資料に見つかりません。出典の状態を確認してください。</div>}
                 </div> : <>
-                  {activeDoc.units?.length > 0 && <div className="detail-compare-action"><button className="button button-quiet" type="button" onClick={() => compareDocument(activeDoc)}>元資料と内容を比較する</button></div>}
-                  <div className="panel detail-summary">
-                    <div className="panel-heading"><div><p className="eyebrow">資料</p><h2>{activeDoc.name}</h2></div><span className={`status-pill ${documentStatusClass(activeDoc)}`}>{documentStatus(activeDoc)}</span></div>
-                    <div className="meta-strip"><span>{fileKind(activeDoc)}</span><span>版 {activeDoc.version}</span><span>{activeDoc.units?.length ?? 0}件の抽出結果</span><span>更新 {dateText(activeDoc.updated_at)}</span></div>
-                    {activeDoc.reindex_required && <p className="warning-note">検索情報の更新が必要です。更新後に質問できます。</p>}
-                    {activeDoc.error && <p className="warning-note">前回の処理: {activeDoc.error}</p>}
-                    <div className="detail-actions">
-                      <button className="button button-quiet" type="button" onClick={() => navigate("import")}>{isOldVersion ? "抽出内容を見る" : "確認・編集する"}</button>
-                      <details className="management-menu"><summary>資料の操作</summary><div>{activeDoc.status === "indexed" && <button className="button button-quiet" type="button" disabled={busy !== null || Boolean(jobId) || activeDoc.original_available === false} onClick={() => void reindex()}>{busy === "reindex" ? "更新中…" : "検索情報を更新"}</button>}<button className="button button-danger" type="button" disabled={busy !== null || Boolean(jobId)} onClick={() => void deleteDocument()}>資料を削除</button></div></details>
-                    </div>
+                  <header ref={detailRef} tabIndex={-1} className="detail-toolbar">
+                    <IconButton icon="back" tooltip="資料一覧へ戻る" onClick={showLibrary} />
+                    <h1>{activeDoc.name}</h1>
+                    <Popover icon="more" label="資料の操作" className="management-menu">{(close) => <>
+                        <button type="button" onClick={() => { close(); setShowUpload(false); setShowRegisteredReview(true); navigate("import"); }}>{isOldVersion ? "本文を見る" : activeDoc.units.length ? "編集" : "読み取る"}</button>
+                        <button type="button" className="danger-action" disabled={documentActionsBusy} onClick={() => { close(); void deleteDocument(); }}>削除</button>
+                        {(showReread || showRebuildInMenu) && <details className="management-advanced">
+                          <summary>その他</summary>
+                          {showReread && <button type="button" disabled={originalActionDisabled} onClick={() => { close(); void extract(); }}>{rereadLabel}</button>}
+                          {showRebuildInMenu && <button type="button" disabled={originalActionDisabled} onClick={() => { close(); void reindex(); }}>{rebuildSearchLabel}</button>}
+                        </details>}
+                    </>}</Popover>
+                  </header>
+                  {activeJob && jobId && <p className="warning-note" role="status">{jobStatusLabel(activeJob, activeDoc)}</p>}
+                  {isOldVersion && <p className="old-version-note">旧版のため検索には使われません。</p>}
+                  {activeDoc.reindex_required && <div className="warning-note index-recovery"><span>この資料を質問に使うには、検索の準備が必要です。</span><button className="inline-button" type="button" disabled={originalActionDisabled} onClick={() => void reindex()}>{rebuildSearchLabel}</button></div>}
+                  {hasUnsavedChanges && <p className="warning-note">取り込み画面に未保存の修正があります。</p>}
+                  {activeDoc.error && <p className="warning-note">前回の処理: {activeDoc.error}</p>}
+                  {activeDoc.warning && <p className="warning-note">{activeDoc.warning}</p>}
+                  <div className="document-reading-grid">
+                    <OriginalPreview doc={activeDoc} page={previewPage} time={previewTime} onPageChange={setPreviewPage} />
+                    <section className="unit-summary"><h2>本文</h2>{activeDoc.units.length ? activeDoc.units.map((unit) => {
+                      const location = locationText(unit);
+                      return <div className="read-unit" key={unit.id}>
+                        <div><span className="kind-tag">{kindLabels[unit.kind]}</span>{unit.corrected_text != null && <span className="muted-small">修正済み</span>}
+                          {location && <button className="inline-button" type="button" aria-label={`原本の${location}を表示`} onClick={() => locateUnit(unit)}>{location}</button>}</div>
+                        <p>{unit.corrected_text ?? unit.extracted_text}</p>
+                      </div>;
+                    }) : <p className="muted">読み取り結果はありません。</p>}</section>
                   </div>
-                  <OriginalPreview doc={activeDoc} page={previewPage} time={previewTime} onPageChange={setPreviewPage} />
-                  <div className="panel unit-summary"><div className="panel-heading"><h3>抽出した内容</h3><span className="subtle-label">{activeDoc.units?.length ?? 0}件</span></div>{activeDoc.units?.length ? activeDoc.units.map((unit) => <div className="read-unit" key={unit.id}><div><span className="kind-tag">{kindLabels[unit.kind] ?? unit.kind}</span><span className="muted-small">{locationText(unit)}</span></div><p>{unit.corrected_text ?? unit.extracted_text}</p><button className="inline-button" type="button" onClick={() => locateUnit(unit)}>元資料の位置を見る ↗</button></div>) : <p className="muted">まだ抽出結果がありません。「確認・編集する」から処理を始めてください。</p>}</div>
-                  {Boolean(activeDoc.review_history?.length) && <details className="panel review-history"><summary>修正・登録の履歴（{activeDoc.review_history?.length}件）</summary><div>{activeDoc.review_history?.map((record) => <article key={record.id}><strong>{record.action === "edited" ? "抽出結果を修正" : "知識に登録"}</strong><time>{dateTimeText(record.created_at)}</time>{record.action === "edited" && <div className="review-change"><p><span>修正前</span>{record.previous_text}</p><p><span>修正後</span>{record.new_text}</p></div>}</article>)}</div></details>}
+                  <details className="technical-details"><summary>詳細</summary><p>{fileKind(activeDoc)} · 版 {activeDoc.version} · 抽出結果 {activeDoc.units.length}件 · 更新 {dateText(activeDoc.updated_at)}</p><p>読み取り方法 {activeDoc.extraction_model ?? "未解析"} · {documentStatus(activeDoc)}</p></details>
+                  {Boolean(activeDoc.review_history?.length) && <details className="review-history"><summary>履歴（{activeDoc.review_history?.length}件）</summary><div>{activeDoc.review_history?.map((record) => <article key={record.id}><strong>{record.action === "edited" ? "修正" : "登録"}</strong><time>{dateTimeText(record.created_at)}</time>{record.action === "edited" && <div className="review-change"><p><span>修正前</span>{record.previous_text}</p><p><span>修正後</span>{record.new_text}</p></div>}</article>)}</div></details>}
                 </>}
-              </section>
+              </section>}
             </div>
           </div>
         )}
 
         {page === "ask" && (
-          <div className="page-content ask-page">
-            <header className="page-header"><p className="eyebrow">03 / 質問</p><h1>資料に質問する</h1></header>
-            {!documentsLoaded ? <div className="panel empty-state ask-empty" role="status">資料を確認しています…</div> : !hasSearchableDocument ? <div className="panel empty-state ask-empty">
-              <strong>{staleDocument ? "検索情報の更新が必要です" : "まだ質問に使える資料がありません"}</strong>
-              <p>{staleDocument ? "検索情報を更新すると質問できます。" : pendingDocument ? "読み取った内容を確認して、知識に登録してください。" : "資料を追加して、内容を確認してください。"}</p>
-              <button className="button button-primary" type="button" onClick={() => pendingDocument ? selectDocument(pendingDocument.id, "import") : staleDocument ? selectDocument(staleDocument.id, "documents") : navigate("import")}>{pendingDocument ? "内容を確認して登録" : staleDocument ? "資料を確認する" : "資料を追加する"}</button>
-            </div> : <>
-              {hasIndexNeedingUpdate && <p className="warning-note ask-index-warning">一部資料の検索情報は更新が必要です。質問を保留する場合があります。</p>}
-              <section className={`panel question-panel ${answer ? "has-answer" : ""}`}>
-                <label className="field-label" htmlFor="question">質問</label>
-                <textarea id="question" placeholder="例：展示の体験時間は何分ですか？" value={question} maxLength={1500} disabled={busy === "ask"} onChange={(event) => { setQuestion(event.target.value); setAnswer(null); if (errorContext === "ask") { setError(null); setErrorContext(null); } }} onKeyDown={(event) => { if ((event.ctrlKey || event.metaKey) && event.key === "Enter" && busy === null) void ask(); }} />
-                <details className="retrieval-options">
-                  <summary>検索方法</summary>
-                  <div className="retrieval-options-content">
-                    <label htmlFor="retrieval-mode">資料の探し方</label>
-                    <select id="retrieval-mode" value={selectedRetrievalMode} disabled={busy === "ask"} onChange={(event) => { setRetrievalMode(event.target.value as RetrievalMode); setAnswer(null); if (errorContext === "ask") { setError(null); setErrorContext(null); } }}>
-                      {retrievalModes.map((mode) => <option key={mode} value={mode}>{retrievalModeLabels[mode]}</option>)}
-                    </select>
-                    <p>このアプリで選べる方法を表示します。「意味の近さ」「語句＋意味」にはローカルQdrantが必要です。</p>
-                    {health?.visual_retrieval === "needs_reindex" && <p>画像で探すには、以前に登録した画像やPDFの「検索情報を更新」を実行してください。</p>}
-                    {health?.visual_retrieval === "setup_failed" && <p>画像検索モデルを読み込めませんでした。文字による検索は利用できます。</p>}
-                  </div>
-                </details>
-                <div className="question-footer"><span className="muted-small">Ctrl + Enter でも質問できます</span><button className="button button-primary" type="button" disabled={!question.trim() || busy !== null || Boolean(jobId)} onClick={() => void ask()}>{busy === "ask" ? "調査中…" : "資料から調べる"}</button></div>
-                {busy === "ask" && <p className="question-progress" role="status">登録資料から根拠を探し、回答を作成しています。しばらくお待ちください。</p>}
-              </section>
-              {answer && <section className="answer-section" id="answer-result" ref={answerRef} tabIndex={-1}>
-                <div className="section-title"><h2>{answer.status === "held" ? "登録資料からは確認できません" : answer.status === "needs_clarification" ? "対象を確認してください" : "回答案"}</h2>{answer.status === "answered" && <span className="subtle-label">利用前に根拠を確認</span>}</div>
-                <div className={`answer-card ${answer.status === "held" ? "held" : answer.status === "needs_clarification" ? "clarification" : ""}`}><p>{answer.answer || (answer.status === "held" ? "登録資料からは確認できません。" : "回答を表示できませんでした。")}</p></div>
-                {answer.status === "held" && <p className="held-guidance">質問を言い換えるか、関連する資料を確認・登録してください。</p>}
-                {answer.sources?.length > 0 && <><div className="section-title source-title"><h2>{answer.status === "needs_clarification" ? "候補資料" : "根拠"}</h2><span className="subtle-label">{answer.sources.length}件</span></div><div className="sources-grid">{answer.sources.map((source) => <SourceCard key={source.chunk_id} source={source} candidate={answer.status === "needs_clarification"} onOpen={() => openSource(source)} />)}</div></>}
-                {Boolean(answer.retrieval_trace?.length) && <details className="retrieval-trace">
-                  <summary>検索の記録</summary>
-                  <ol>{answer.retrieval_trace?.map((entry, index) => <li key={`${entry.action}-${index}`}>
-                    <strong>{entry.action}</strong>
-                    {entry.mode && <span>{Object.hasOwn(retrievalModeLabels, entry.mode) ? retrievalModeLabels[entry.mode as RetrievalMode] : entry.mode}</span>}
-                    {entry.candidate_count != null && <span>候補 {entry.candidate_count}件</span>}
-                    {entry.elapsed_ms != null && <span>{Math.round(entry.elapsed_ms)} ms</span>}
-                    {entry.reason && <p>{entry.reason}</p>}
-                  </li>)}</ol>
-                </details>}
-              </section>}
-            </>}
-          </div>
+          <QuestionWorkspace question={question} answer={answer} pending={busy === "ask"}
+            blocked={busy !== null || Boolean(jobId)}
+            loading={!documentsLoaded}
+            empty={hasSearchableDocument ? null : {
+              title: staleDocument ? "検索情報の更新が必要です" : "まだ質問に使える資料がありません",
+              description: staleDocument ? "検索情報を更新すると質問できます。" : pendingDocument ? "読み取った内容を確認して、知識に登録してください。" : "資料を追加して、内容を確認してください。",
+              action: pendingDocument ? "内容を確認して登録" : staleDocument ? "資料を確認する" : "資料を追加する",
+              onAction: () => { if (pendingDocument) selectDocument(pendingDocument.id, "import"); else if (staleDocument) selectDocument(staleDocument.id); else navigate("import"); },
+            }}
+            indexWarning={hasIndexNeedingUpdate} error={errorContext === "ask" ? error : null}
+            onDismissError={clearMessages}
+            modes={retrievalModes} mode={selectedRetrievalMode} visualState={health?.visual_retrieval}
+            onMode={(mode) => { setRetrievalMode(mode); resetQuestionResult(); }}
+            onQuestion={(value) => { setQuestion(value); resetQuestionResult(); }}
+            onRevise={resetQuestionResult}
+            onAsk={() => void ask()} activeSource={activeSource} onSource={setActiveSource}
+            onOpenOriginal={openSource} resultRef={answerRef} />
         )}
       </main>
     </div>

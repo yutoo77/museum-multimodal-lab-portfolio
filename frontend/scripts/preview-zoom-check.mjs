@@ -82,8 +82,7 @@ const checkZoom = async (prefix) => {
   assert.ok((await geometry()).scroll > (await geometry()).client + 20, `${prefix}: enlarged original must scroll horizontally`);
   await preview().focus();
   await page.keyboard.press("ArrowRight");
-  await page.waitForTimeout(80);
-  assert.ok((await geometry()).left > 0, `${prefix}: keyboard must pan enlarged original`);
+  await page.waitForFunction(() => document.activeElement?.matches(".preview-viewport") && document.activeElement.scrollLeft > 0);
   await preview().evaluate((element) => { element.scrollLeft = 25; });
   const startLeft = (await geometry()).left;
   const box = await preview().boundingBox();
@@ -94,7 +93,7 @@ const checkZoom = async (prefix) => {
   await page.mouse.up();
   assert.ok((await geometry()).left > startLeft + 20, `${prefix}: dragging must pan enlarged original`);
   await capture(`${prefix}_zoom150_FAKE.png`);
-  await page.getByRole("button", { name: "全体表示" }).click();
+  await page.getByRole("button", { name: "150%。表示を戻す" }).click();
   await page.getByText("100%", { exact: true }).waitFor();
   assert.equal((await geometry()).left, 0, `${prefix}: reset must return to left edge`);
 };
@@ -103,7 +102,8 @@ try {
   await page.goto(baseUrl, { waitUntil: "networkidle" });
   await page.getByRole("button", { name: /保存した資料/ }).click();
   await page.locator(".document-row").filter({ hasText: imageDoc.name }).click();
-  await page.getByRole("button", { name: "確認・編集する" }).click();
+  await page.getByRole("button", { name: "資料の操作", exact: true }).click();
+  await page.getByRole("button", { name: "編集", exact: true }).click();
   await page.getByRole("img", { name: `${imageDoc.name} の元画像` }).waitFor();
   await capture("image_review_1280_FAKE.png");
   await checkZoom("image_review_1280");
@@ -118,12 +118,13 @@ try {
   await checkZoom("image_review_1024");
 
   await page.setViewportSize({ width: 1280, height: 800 });
-  await page.locator(".nav-item").filter({ hasText: "質問する" }).click();
+  await page.getByRole("navigation", { name: "画面" }).getByRole("button", { name: "質問する", exact: true }).click();
   await page.getByRole("textbox", { name: "質問" }).fill("PDFの水温は？");
   await page.getByRole("button", { name: "資料から調べる" }).click();
   await page.getByRole("heading", { name: "回答案" }).waitFor();
-  await page.getByRole("button", { name: "元資料と比較する" }).click();
-  await page.getByRole("heading", { name: "根拠を元資料で確認" }).waitFor();
+  await page.getByRole("button", { name: new RegExp(pdfDoc.name) }).click();
+  await page.getByRole("button", { name: "元資料を開く" }).click();
+  await page.getByRole("heading", { name: "根拠", exact: true }).waitFor();
   await page.getByText("2 / 2 ページ").waitFor();
   await page.getByRole("img", { name: `${pdfDoc.name} の2ページのプレビュー` }).waitFor();
   const compareColumns = await page.locator(".source-comparison-grid").evaluate((element) => {
@@ -133,32 +134,42 @@ try {
   assert.ok(compareColumns.text > compareColumns.original + 100, "source comparison must keep evidence text beside PDF");
   await capture("pdf_compare_1280_FAKE.png");
   await checkZoom("pdf_compare_1280");
+  await page.route("**/pages/1/preview", (route) => route.fulfill({ status: 500 }), { times: 1 });
+  await page.getByRole("button", { name: "前へ" }).click();
+  const fallback = page.getByRole("link", { name: "PDFを開く", exact: true });
+  await fallback.waitFor();
+  assert.equal(await fallback.getAttribute("href"), `/api/documents/${pdfDoc.id}/original#page=1`);
+  assert.equal(await zoomIn().count(), 0, "Unavailable preview must not show zoom controls");
+  await page.getByRole("button", { name: "次へ" }).click();
+  await page.getByRole("img", { name: `${pdfDoc.name} の2ページのプレビュー` }).waitFor();
   await page.getByRole("button", { name: "前へ" }).click();
   await page.getByText("1 / 2 ページ").waitFor();
+  await page.getByRole("img", { name: `${pdfDoc.name} の1ページのプレビュー` }).evaluate((image) => image.decode());
   await page.getByRole("button", { name: "次へ" }).click();
   await page.getByText("2 / 2 ページ").waitFor();
   await page.setViewportSize({ width: 1024, height: 768 });
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth + 1), false);
   await capture("pdf_compare_1024_FAKE.png");
   await checkZoom("pdf_compare_1024");
-  await page.getByRole("button", { name: "← 質問結果へ戻る" }).click();
+  await page.getByRole("button", { name: "質問結果へ戻る" }).click();
   await page.getByRole("heading", { name: "回答案" }).waitFor();
   await page.getByRole("textbox", { name: "質問" }).fill("曖昧な質問");
   await page.getByRole("button", { name: "資料から調べる" }).click();
   await page.getByRole("heading", { name: "対象を確認してください" }).waitFor();
   assert.equal(await page.getByRole("heading", { name: "回答案" }).count(), 0);
   await page.getByRole("heading", { name: "候補資料" }).waitFor();
-  assert.equal(await page.locator(".source-card").count(), 2);
+  assert.equal(await page.locator(".source-chip").count(), 2);
+  assert.equal(await page.locator(".source-card").count(), 0);
   await capture("clarification_1024_FAKE.png");
-  await page.getByRole("button", { name: "元資料で確認する" }).first().click();
-  await page.getByRole("heading", { name: "候補の元資料を確認" }).waitFor();
-  await page.getByRole("heading", { name: "候補資料の内容" }).waitFor();
-  assert.equal(await page.getByRole("heading", { name: "回答に使った箇所" }).count(), 0);
+  await page.locator(".source-chip").first().click();
+  await page.getByRole("button", { name: "元資料を開く" }).click();
+  await page.getByRole("heading", { name: "候補の本文" }).waitFor();
+  assert.equal(await page.getByRole("heading", { name: "根拠", exact: true }).count(), 0);
   await capture("clarification_source_1024_FAKE.png");
-  await page.getByRole("button", { name: "← 質問結果へ戻る" }).click();
+  await page.getByRole("button", { name: "質問結果へ戻る" }).click();
   await page.getByRole("heading", { name: "候補資料" }).waitFor();
   assert.deepEqual(errors, [], `Browser page errors: ${errors.join(" | ")}`);
-  console.log(JSON.stringify({ kind: "FAKE_API_PREVIEW_ZOOM", result: "PASS", viewports: ["1280x800", "1024x768"], checks: ["image_review_zoom", "keyboard_pan", "mouse_pan", "reset", "side_by_side_1024", "pdf_page_navigation", "pdf_source_comparison", "pdf_zoom", "source_return", "clarification_candidates_not_answer_evidence"] }, null, 2));
+  console.log(JSON.stringify({ kind: "FAKE_API_PREVIEW_ZOOM", result: "PASS", viewports: ["1280x800", "1024x768"], checks: ["image_review_zoom", "keyboard_pan", "mouse_pan", "reset", "side_by_side_1024", "pdf_page_navigation", "pdf_source_comparison", "pdf_zoom", "pdf_preview_fallback", "source_return", "clarification_candidates_not_answer_evidence"] }, null, 2));
 } finally {
   await browser.close();
 }

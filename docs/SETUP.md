@@ -107,7 +107,7 @@ $env:MML_VISUAL_MODEL_DIR = (Resolve-Path $mmlModelPath).Path
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\start_demo.ps1
 ```
 
-`/api/health` の `visual_retrieval` が `ready` なら「検索方法」に視覚の2方式が出ます。既存の承認済み画像・PDFに視覚索引がなければ `needs_reindex` と表示されます。資料詳細で対象を「検索情報を更新」してください。一括変更はしません。依存や固定ファイルの不一致は `setup_failed` となり、基本の文字検索は利用できます。視覚検索をオフに戻すときは停止後に `Remove-Item Env:MML_VISUAL_MODEL_DIR` を実行し、再起動します。
+`/api/health` の `visual_retrieval` が `ready` なら、質問欄の「検索方法」に視覚の2方式が出ます。既存の承認済み画像・PDFに視覚索引がなければ `needs_reindex` と表示されます。対象の資料詳細で「… → その他 → 検索用データを作り直す」を選びます。「要更新」の資料では詳しい警告と操作が直接表示されます。一括変更はしません。依存や固定ファイルの不一致は `setup_failed` となり、基本の文字検索は利用できます。視覚検索をオフに戻すときは停止後に `Remove-Item Env:MML_VISUAL_MODEL_DIR` を実行し、再起動します。
 
 ## 架空資料を作って操作する
 

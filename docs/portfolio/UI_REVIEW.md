@@ -1,5 +1,7 @@
 # UIの仕上げと画面記録
 
+最新の操作画面は [READMEの画面例](../../README.md#画面) に掲載しています。以下は各時点で公開した記録です。
+
 ## 現在の公開版（2026-11-27）
 
 3画面を維持し、「検索方法」は初期状態で閉じています。展開したときだけ既定のBM25や他の利用可能な方式を選べます。新しい [取り込み](screenshots/release-import.png)、[原本との照合・修正](screenshots/release-review-local.png)、[検索方法](screenshots/release-retrieval-settings.png)、[既定構成の回答](screenshots/release-answer-4b.png)、[出典比較](screenshots/release-source-comparison.png) は公開版の実Edge・FastAPI・ローカルモデルを使った画面です。画像と質問は架空資料だけで、以下の旧版の撮影記録とは区別します。
